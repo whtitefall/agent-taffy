@@ -28,6 +28,12 @@ export interface AppConfig {
   /** Claude 模型 ID */
   model: string;
   effort: "low" | "medium" | "high" | "xhigh" | "max";
+  /**
+   * 登录方式：
+   * - "subscription"（默认）：用 Claude Pro/Max 订阅登录（claude.exe auth login），忽略 ANTHROPIC_API_KEY
+   * - "apiKey"：用 ANTHROPIC_API_KEY（Console 按量付费）
+   */
+  auth: "subscription" | "apiKey";
   /** 宠物包目录（含 pet.json 和 spritesheet）；留空则自动查找 */
   petDir: string;
   /** 宠物显示缩放 */
@@ -42,6 +48,7 @@ export interface AppConfig {
 const DEFAULTS: AppConfig = {
   model: "claude-opus-5-5",
   effort: "medium",
+  auth: "subscription",
   petDir: "",
   scale: 0.75,
   workDir: "",

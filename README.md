@@ -23,7 +23,15 @@ npm install
 
 **2. 登录 Claude**
 
-Agent SDK 会用你本机 Claude Code 的登录状态。没装过的话：`npm i -g @anthropic-ai/claude-code`，然后运行 `claude` 登录一次；或者设置环境变量 `ANTHROPIC_API_KEY`。
+默认用你的 Claude 订阅额度（Pro / Max 都行），在项目文件夹里运行一次：
+
+```powershell
+node_modules\@anthropic-ai\claude-agent-sdk-win32-x64\claude.exe auth login
+```
+
+在浏览器里登录就好。订阅模式下程序会忽略 `ANTHROPIC_API_KEY`，避免误用按量付费的 key。
+
+想改用 Console 的 API key（按量付费，需要先充值），就设置 `ANTHROPIC_API_KEY`，并在配置里把 `"auth"` 改成 `"apiKey"`。
 
 **3. 启动**
 
@@ -55,6 +63,7 @@ npm start
 {
   "model": "claude-opus-5-5",
   "effort": "medium",
+  "auth": "subscription",
   "petDir": "",
   "scale": 0.75,
   "workDir": "",

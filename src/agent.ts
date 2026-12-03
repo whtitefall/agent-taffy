@@ -61,6 +61,7 @@ export class TaffyAgent {
           // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
           settingSources: [],
           abortController: this.abort,
+          env: authEnv(this.cfg.auth),
           canUseTool: async (toolName, input): Promise<PermissionResult> => {
             const ok = await h.askPermission(toolName, input);
             return ok
@@ -126,14 +127,24 @@ export class TaffyAgent {
   }
 }
 
+/** 订阅模式下去掉 API key 相关变量，否则 SDK 会优先用 key 计费 */
+function authEnv(auth: AppConfig["auth"]): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...process.env, CLAUDE_AGENT_SDK_CLIENT_APP: "agent-taffy/0.1.0" };
+  if (auth !== "apiKey") {
+    delete env.ANTHROPIC_API_KEY;
+    delete env.ANTHROPIC_AUTH_TOKEN;
+  }
+  return env;
+}
+
 function friendlyError(code: string): string {
   switch (code) {
     case "authentication_failed":
-      return "登录失效了，主人先在终端运行 claude 登录一下，或者设置 ANTHROPIC_API_KEY～";
+      return "还没登录呢～主人在项目文件夹运行 node_modules\\@anthropic-ai\\claude-agent-sdk-win32-x64\\claude.exe auth login 用订阅账号登录一下吧";
     case "rate_limit":
       return "说太多话被限流了，歇一会儿再来～";
     case "billing_error":
-      return "账户额度好像不够了呢";
+      return "额度不够了呢……如果是 API key 没充值，可以在配置里把 auth 改成 subscription 用订阅额度";
     case "overloaded":
       return "服务器有点忙，稍后再试试";
     default:
