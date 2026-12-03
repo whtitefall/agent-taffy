@@ -1,0 +1,7 @@
+node_modules/
+dist/
+# 宠物素材仅供个人使用，不提交到仓库
+pets/*
+!pets/README.md
+config.json
+*.log
