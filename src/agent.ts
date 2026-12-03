@@ -1,0 +1,142 @@
+import { query, type PermissionResult, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { AppConfig } from "./config.js";
+import type { PetState } from "./pet.js";
+
+export interface TurnHandlers {
+  onState(state: PetState): void;
+  onTextDelta(delta: string): void;
+  onTool(name: string, input: Record<string, unknown>): void;
+  onDone(fullText: string): void;
+  onError(message: string): void;
+  /** 需要主人确认的工具调用；返回 true 表示允许 */
+  askPermission(toolName: string, input: Record<string, unknown>): Promise<boolean>;
+  onSession(sessionId: string): void;
+}
+
+/** 只读、无副作用的工具：直接放行 */
+const AUTO_ALLOWED = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrite"];
+
+export class TaffyAgent {
+  private abort: AbortController | null = null;
+
+  constructor(
+    private cfg: AppConfig,
+    private persona: string,
+  ) {}
+
+  get busy(): boolean {
+    return this.abort !== null;
+  }
+
+  cancel(): void {
+    this.abort?.abort();
+  }
+
+  resetSession(): void {
+    this.cfg.sessionId = undefined;
+  }
+
+  async send(text: string, h: TurnHandlers): Promise<void> {
+    if (this.abort) {
+      h.onError("本小姐还在忙上一件事呢，等一下下～");
+      return;
+    }
+    this.abort = new AbortController();
+    h.onState("waiting");
+    let full = "";
+    let streamedThisMessage = false;
+
+    try {
+      const q = query({
+        prompt: text,
+        options: {
+          model: this.cfg.model,
+          effort: this.cfg.effort,
+          systemPrompt: this.persona,
+          cwd: this.cfg.workDir,
+          resume: this.cfg.sessionId,
+          includePartialMessages: true,
+          allowedTools: AUTO_ALLOWED,
+          permissionMode: "default",
+          // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
+          settingSources: [],
+          abortController: this.abort,
+          canUseTool: async (toolName, input): Promise<PermissionResult> => {
+            const ok = await h.askPermission(toolName, input);
+            return ok
+              ? { behavior: "allow", updatedInput: input }
+              : { behavior: "deny", message: "主人拒绝了这个操作" };
+          },
+        },
+      });
+
+      for await (const msg of q as AsyncIterable<SDKMessage>) {
+        switch (msg.type) {
+          case "system":
+            if (msg.subtype === "init") h.onSession(msg.session_id);
+            break;
+
+          case "stream_event": {
+            if (msg.parent_tool_use_id) break; // 子代理的输出不进气泡
+            const ev = msg.event;
+            if (ev.type === "message_start") streamedThisMessage = false;
+            if (ev.type === "content_block_delta" && ev.delta.type === "text_delta") {
+              if (!streamedThisMessage) {
+                streamedThisMessage = true;
+                if (full) {
+                  full += "\n";
+                  h.onTextDelta("\n");
+                }
+                h.onState("review");
+              }
+              full += ev.delta.text;
+              h.onTextDelta(ev.delta.text);
+            }
+            break;
+          }
+
+          case "assistant": {
+            if (msg.parent_tool_use_id) break;
+            for (const block of msg.message.content) {
+              if (block.type === "tool_use") {
+                h.onState("running");
+                h.onTool(block.name, (block.input ?? {}) as Record<string, unknown>);
+              }
+            }
+            if (msg.error) h.onError(friendlyError(msg.error));
+            break;
+          }
+
+          case "result":
+            h.onSession(msg.session_id);
+            if (msg.subtype === "success") {
+              h.onDone(full || ("result" in msg ? String(msg.result ?? "") : ""));
+            } else {
+              h.onError(`这次没做完（${msg.subtype}）`);
+            }
+            break;
+        }
+      }
+    } catch (e) {
+      if (this.abort?.signal.aborted) h.onError("好嘛，不做了～");
+      else h.onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      this.abort = null;
+    }
+  }
+}
+
+function friendlyError(code: string): string {
+  switch (code) {
+    case "authentication_failed":
+      return "登录失效了，主人先在终端运行 claude 登录一下，或者设置 ANTHROPIC_API_KEY～";
+    case "rate_limit":
+      return "说太多话被限流了，歇一会儿再来～";
+    case "billing_error":
+      return "账户额度好像不够了呢";
+    case "overloaded":
+      return "服务器有点忙，稍后再试试";
+    default:
+      return `出错了：${code}`;
+  }
+}

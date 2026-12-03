@@ -1,0 +1,118 @@
+:root {
+  --bubble-bg: #fff8fb;
+  --bubble-fg: #3b2a35;
+  --bubble-border: #f3a6c8;
+  --accent: #e86aa6;
+  --muted: #9a7d8c;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+  user-select: none;
+}
+
+#stage {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  padding-bottom: 4px;
+}
+
+#pet {
+  cursor: grab;
+  image-rendering: auto;
+}
+#pet.dragging {
+  cursor: grabbing;
+}
+
+#bubble {
+  position: relative;
+  max-width: 340px;
+  min-width: 160px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  background: var(--bubble-bg);
+  color: var(--bubble-fg);
+  border: 2px solid var(--bubble-border);
+  border-radius: 14px;
+  box-shadow: 0 4px 14px rgba(232, 106, 166, 0.25);
+  font-size: 14px;
+  line-height: 1.5;
+  user-select: text;
+}
+#bubble::after {
+  content: "";
+  position: absolute;
+  bottom: -9px;
+  left: 50%;
+  transform: translateX(-50%) rotate(45deg);
+  width: 14px;
+  height: 14px;
+  background: var(--bubble-bg);
+  border-right: 2px solid var(--bubble-border);
+  border-bottom: 2px solid var(--bubble-border);
+}
+
+#bubble-text {
+  max-height: 220px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+#bubble-text:empty {
+  display: none;
+}
+
+#tool-line {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#input-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+#bubble-text:empty + #tool-line.hidden + #input-row {
+  margin-top: 0;
+}
+#input {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--bubble-border);
+  border-radius: 8px;
+  outline: none;
+  font: inherit;
+  background: #fff;
+  color: var(--bubble-fg);
+}
+#input:focus {
+  border-color: var(--accent);
+}
+#stop {
+  border: none;
+  border-radius: 8px;
+  padding: 0 10px;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}
+
+.hidden {
+  display: none !important;
+}

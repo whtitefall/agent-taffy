@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; style-src 'self' 'unsafe-inline'" />
+    <title>塔菲</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div id="stage">
+      <div id="bubble" class="interactive hidden">
+        <div id="bubble-text"></div>
+        <div id="tool-line" class="hidden"></div>
+        <form id="input-row" class="hidden">
+          <input id="input" type="text" placeholder="和塔菲说点什么…" autocomplete="off" />
+          <button type="button" id="stop" class="hidden" title="让塔菲停下">停</button>
+        </form>
+      </div>
+      <canvas id="pet" class="interactive" title="点我说话，拖我走路"></canvas>
+    </div>
+    <script src="renderer.js"></script>
+  </body>
+</html>

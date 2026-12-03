@@ -1,0 +1,22 @@
+{
+  "name": "agent-taffy",
+  "version": "0.1.0",
+  "private": true,
+  "description": "永雏塔菲风格的桌面宠物助手（Claude Agent SDK + Electron）",
+  "type": "module",
+  "main": "dist/main.js",
+  "scripts": {
+    "build": "tsc -p .",
+    "start": "npm run build && electron .",
+    "typecheck": "tsc -p . --noEmit"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336",
+    "msedge-tts": "2.1.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "electron": "45.6.1",
+    "typescript": "^5.6.0"
+  }
+}
