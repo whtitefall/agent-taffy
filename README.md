@@ -236,7 +236,7 @@ npm run voice:check
 "remote": { "enabled": true, "port": 8787, "token": "自动生成" }
 ```
 
-电脑端接口说明见 `src/remote/server.ts` 顶部注释，原生 iOS App 也用同一套接口。
+电脑端接口说明见 `src/remote/server.ts` 顶部注释。原生 iOS App 在 `ios/`，装法见 [ios/README.md](ios/README.md)，和网页版用同一套接口、同一个二维码。
 
 ## 素材说明
 

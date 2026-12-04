@@ -12,3 +12,7 @@ key.txt
 .env.*
 __pycache__/
 *.pyc
+# XcodeGen 生成的工程
+ios/*.xcodeproj/
+ios/TaffyRemote/Info.plist
+xcuserdata/
