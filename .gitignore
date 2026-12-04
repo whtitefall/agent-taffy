@@ -10,3 +10,5 @@ key.txt
 *.key
 .env
 .env.*
+__pycache__/
+*.pyc

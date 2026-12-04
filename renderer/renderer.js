@@ -6,6 +6,7 @@ const ctx = canvas.getContext("2d");
 const bubble = document.getElementById("bubble");
 const bubbleText = document.getElementById("bubble-text");
 const toolLine = document.getElementById("tool-line");
+const voiceLine = document.getElementById("voice-line");
 const inputRow = document.getElementById("input-row");
 const input = document.getElementById("input");
 const stopBtn = document.getElementById("stop");
@@ -21,6 +22,12 @@ let frame = 0;
 let frameTimer = null;
 let afterOnce = "idle"; // 一次性动作（跳、挥手、失败）播完后回到的状态
 let busy = false;
+let generatingSpeech = false;
+let playingSpeech = false;
+
+function updateStopButton() {
+  stopBtn.classList.toggle("hidden", !busy && !generatingSpeech && !playingSpeech);
+}
 
 function setState(next, { thenState } = {}) {
   if (!anims[next]) next = "idle";
@@ -163,7 +170,7 @@ function openInput() {
 }
 function closeInput() {
   inputRow.classList.add("hidden");
-  if (!bubbleText.textContent && toolLine.classList.contains("hidden")) bubble.classList.add("hidden");
+  if (!bubbleText.textContent && toolLine.classList.contains("hidden") && voiceLine.classList.contains("hidden")) bubble.classList.add("hidden");
   else autoHide();
 }
 function toggleInput() {
@@ -178,7 +185,7 @@ function sendText(text, { voice = false } = {}) {
     return true;
   }
   busy = true;
-  stopBtn.classList.remove("hidden");
+  updateStopButton();
   setBubbleText("");
   toolLine.classList.add("hidden");
   setHeard(voice ? "🎤 " + text : "");
@@ -198,7 +205,7 @@ stopBtn.addEventListener("click", () => api.cancel());
 
 function finishTurn() {
   busy = false;
-  stopBtn.classList.add("hidden");
+  updateStopButton();
   toolLine.classList.add("hidden");
   autoHide();
 }
@@ -226,6 +233,7 @@ api.onError((msg) => {
   setState("failed", { thenState: "idle" });
 });
 api.onBubble((t) => {
+  finishTurn();
   setHeard("");
   setBubbleText(t);
   autoHide();
@@ -249,15 +257,45 @@ function showNote(t) {
 
 // ---------- 语音 ----------
 let currentAudio = null;
-api.onAudio(({ b64, mime }) => {
+function stopAudio() {
   if (currentAudio) {
     currentAudio.pause();
     URL.revokeObjectURL(currentAudio.src);
+    currentAudio = null;
   }
+  playingSpeech = false;
+  updateStopButton();
+}
+api.onAudioStop(stopAudio);
+api.onAudioStatus((message) => {
+  generatingSpeech = message === "正在生成语音…";
+  updateStopButton();
+  voiceLine.textContent = message || "";
+  voiceLine.classList.toggle("hidden", !message);
+  if (message) {
+    showBubble();
+    autoHide();
+  }
+});
+api.onAudio(({ b64, mime }) => {
+  stopAudio();
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   currentAudio = new Audio(url);
-  currentAudio.play().catch(() => {});
+  playingSpeech = true;
+  updateStopButton();
+  const audio = currentAudio;
+  audio.addEventListener("ended", () => {
+    if (currentAudio === audio) stopAudio();
+  }, { once: true });
+  audio.play().catch((error) => {
+    if (currentAudio !== audio) return;
+    stopAudio();
+    voiceLine.textContent = `语音播放失败：${error.message}`;
+    voiceLine.classList.remove("hidden");
+    showBubble();
+    autoHide();
+  });
 });
 
 

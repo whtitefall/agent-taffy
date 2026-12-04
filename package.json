@@ -8,7 +8,8 @@
   "scripts": {
     "build": "tsc -p .",
     "start": "npm run build && electron .",
-    "typecheck": "tsc -p . --noEmit"
+    "typecheck": "tsc -p . --noEmit",
+    "test": "npm run build && node --test tests/http-tts.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "0.3.336",

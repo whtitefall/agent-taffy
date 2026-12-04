@@ -19,18 +19,20 @@ export interface TtsResult {
 }
 
 export interface TtsProvider {
-  /** 返回 null 表示这句不朗读 */
-  synthesize(text: string): Promise<TtsResult | null>;
+  /** 返回 null 表示这句不朗读；signal 用于打断正在进行的合成 */
+  synthesize(text: string, signal?: AbortSignal): Promise<TtsResult | null>;
+  dispose?(): void;
 }
 
 /**
  * "module" 提供者加载的模块需要满足的接口：
- *   export function createTts(options) { return { async synthesize(text) { ... } } }
+ *   export function createTts(options) { return { async synthesize(text, signal) { ... } } }
  * synthesize 返回 { audio, mime }，audio 可以是 Buffer / Uint8Array / ArrayBuffer；返回 null 表示不读。
  * 也可以用 default 导出代替 createTts。
  */
 export interface TtsPlugin {
-  synthesize(text: string): Promise<TtsPluginResult | null> | TtsPluginResult | null;
+  synthesize(text: string, signal?: AbortSignal): Promise<TtsPluginResult | null> | TtsPluginResult | null;
+  dispose?(): void;
 }
 export interface TtsPluginResult {
   audio: Buffer | Uint8Array | ArrayBuffer;
@@ -81,30 +83,51 @@ class EdgeTts implements TtsProvider {
 class HttpTts implements TtsProvider {
   constructor(private cfg: Extract<TtsConfig, { provider: "http" }>) {}
 
-  async synthesize(text: string) {
+  async synthesize(text: string, signal?: AbortSignal) {
+    const timeoutMs = this.cfg.timeoutMs ?? 60_000;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) throw new Error("TTS 的 timeoutMs 必须是正数");
+    const timeout = AbortSignal.timeout(timeoutMs);
     const method = this.cfg.method ?? (this.cfg.body ? "POST" : "GET");
     const url = this.cfg.url.replaceAll("{text}", encodeURIComponent(text));
     const body = method === "POST" && this.cfg.body ? JSON.stringify(fill(this.cfg.body, text)) : undefined;
-    const res = await fetch(url, {
-      method,
-      body,
-      headers: { ...(body ? { "content-type": "application/json" } : {}), ...(this.cfg.headers ?? {}) },
-      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 60_000),
-    });
-    if (!res.ok) throw new Error(`语音服务返回 HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+    try {
+      const res = await fetch(url, {
+        method,
+        body,
+        headers: { ...(body ? { "content-type": "application/json" } : {}), ...(this.cfg.headers ?? {}) },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+      if (!res.ok) {
+        const raw = await res.text().catch(() => "");
+        let detail = raw.slice(0, 200);
+        try {
+          const j = JSON.parse(raw) as { detail?: unknown };
+          if (typeof j?.detail === "string") detail = j.detail;
+        } catch {
+          /* 不是 JSON，原样显示 */
+        }
+        throw new Error(`TTS 服务返回 HTTP ${res.status}${detail ? `：${detail}` : ""}`);
+      }
 
-    if (this.cfg.audioField) {
-      const json = (await res.json()) as unknown;
-      const value = getPath(json, this.cfg.audioField);
-      if (typeof value !== "string" || !value) throw new Error(`语音服务的返回里没有找到字段 ${this.cfg.audioField}`);
-      return decodeBase64Audio(value, this.cfg.audioMime ?? "audio/wav");
-    }
+      if (this.cfg.audioField) {
+        const json = (await res.json()) as unknown;
+        const value = getPath(json, this.cfg.audioField);
+        if (typeof value !== "string" || !value) throw new Error(`语音服务的返回里没有找到字段 ${this.cfg.audioField}`);
+        return decodeBase64Audio(value, this.cfg.audioMime ?? "audio/wav");
+      }
 
-    const mime = res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
-    if (!mime.startsWith("audio/") && mime !== "application/octet-stream") {
-      throw new Error(`语音服务返回的不是音频（${mime}）。如果它返回 JSON，请在配置里设置 audioField`);
+      const mime = res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
+      if (!mime.startsWith("audio/") && mime !== "application/octet-stream") {
+        throw new Error(`TTS 服务返回的内容不是音频（${mime}）。如果它返回 JSON，请在配置里设置 audioField`);
+      }
+      const audio = Buffer.from(await res.arrayBuffer());
+      if (!audio.length) throw new Error("TTS 服务返回了空音频");
+      return { audio, mime: mime === "application/octet-stream" ? "audio/wav" : mime };
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (timeout.aborted) throw new Error(`TTS 请求超时（${Math.round(timeoutMs / 1000)} 秒）`);
+      throw error;
     }
-    return { audio: Buffer.from(await res.arrayBuffer()), mime: mime === "application/octet-stream" ? "audio/wav" : mime };
   }
 }
 
@@ -133,15 +156,20 @@ class ModuleTts implements TtsProvider {
     return this.plugin;
   }
 
-  async synthesize(text: string) {
+  async synthesize(text: string, signal?: AbortSignal) {
     const plugin = await this.load();
-    const r = await plugin.synthesize(text);
+    const r = await plugin.synthesize(text, signal);
     if (!r) return null;
     return { audio: toBuffer(r.audio), mime: r.mime || "audio/wav" };
   }
+
+  dispose() {
+    this.plugin?.then((p) => p.dispose?.()).catch(() => {});
+    this.plugin = null;
+  }
 }
 
-/** 自定义语音出错时改用默认音色，保证塔菲总能说话 */
+/** 自定义语音出错时改用默认音色，保证塔菲总能说话；主动打断（signal）时不兜底 */
 class FallbackTts implements TtsProvider {
   constructor(
     private primary: TtsProvider,
@@ -149,13 +177,19 @@ class FallbackTts implements TtsProvider {
     private onFallback?: (err: unknown) => void,
   ) {}
 
-  async synthesize(text: string) {
+  async synthesize(text: string, signal?: AbortSignal) {
     try {
-      return await this.primary.synthesize(text);
+      return await this.primary.synthesize(text, signal);
     } catch (e) {
+      if (signal?.aborted) throw e;
       this.onFallback?.(e);
-      return this.backup.synthesize(text);
+      return this.backup.synthesize(text, signal);
     }
+  }
+
+  dispose() {
+    this.primary.dispose?.();
+    this.backup.dispose?.();
   }
 }
 

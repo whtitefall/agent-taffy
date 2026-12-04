@@ -29,4 +29,6 @@ contextBridge.exposeInMainWorld("taffy", {
   onVoiceConfig: on("voice:config"),
   onOpenInput: on("open-input"),
   onAudio: on("tts:play"),
+  onAudioStop: on("tts:stop"),
+  onAudioStatus: on("tts:status"),
 });

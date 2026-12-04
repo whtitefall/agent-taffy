@@ -21,9 +21,13 @@ let cfg: AppConfig;
 let agent: TaffyAgent;
 let tts: TtsProvider;
 let stt: SttProvider;
+let speech: AbortController | null = null;
+let conversationVersion = 0;
 
 function send(channel: string, ...args: unknown[]) {
-  win?.webContents.send(channel, ...args);
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+    win.webContents.send(channel, ...args);
+  }
 }
 
 function createWindow() {
@@ -89,6 +93,9 @@ function buildTrayMenu() {
 }
 
 function newConversation() {
+  conversationVersion++;
+  stopSpeech();
+  agent.cancel();
   agent.resetSession();
   cfg.sessionId = undefined;
   saveConfig(cfg);
@@ -107,6 +114,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 let fallbackNoted = false;
 function setupTts() {
   fallbackNoted = false;
+  stopSpeech();
+  tts?.dispose?.();
   tts = createTts(cfg.tts, ROOT, (err) => {
     console.warn("[tts] 自定义语音出错，改用默认音色：", err);
     if (!fallbackNoted) {
@@ -168,16 +177,37 @@ function reloadVoice() {
 
 /** report 为 true 时把错误显示在气泡里（试听时用） */
 async function speak(text: string, report = false) {
+  stopSpeech();
   const t = speakable(text);
   if (!t) return;
+  if (cfg.tts.provider === "none") {
+    if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none）");
+    return;
+  }
+  const current = new AbortController();
+  speech = current;
+  send("tts:status", "正在生成语音…");
   try {
-    const r = await tts.synthesize(t);
+    const r = await tts.synthesize(t, current.signal);
+    if (speech !== current) return;
+    send("tts:status", null);
     if (r) send("tts:play", { b64: r.audio.toString("base64"), mime: r.mime });
     else if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none，或插件返回了 null）");
   } catch (e) {
+    if (speech !== current || current.signal.aborted) return;
     console.warn("[tts]", e);
     if (report) send("bubble:note", `语音出错：${errMsg(e)}`);
+    else send("tts:status", `语音暂不可用：${errMsg(e)}`);
+  } finally {
+    if (speech === current) speech = null;
   }
+}
+
+function stopSpeech() {
+  speech?.abort();
+  speech = null;
+  send("tts:stop");
+  send("tts:status", null);
 }
 
 function registerIpc() {
@@ -226,30 +256,38 @@ function registerIpc() {
   });
   ipcMain.on("drag:end", () => (dragOrigin = null));
 
-  ipcMain.on("agent:cancel", () => agent.cancel());
+  ipcMain.on("agent:cancel", () => {
+    stopSpeech();
+    agent.cancel();
+  });
   ipcMain.on("agent:new", () => newConversation());
 
   ipcMain.on("agent:send", (_e, text: string) => {
+    stopSpeech();
+    const version = conversationVersion;
     void agent.send(text, {
-      onState: (s) => send("agent:state", s),
-      onTextDelta: (d) => send("agent:delta", d),
-      onTool: (name, input) => send("agent:tool", describeTool(name, input)),
+      onState: (s) => { if (version === conversationVersion) send("agent:state", s); },
+      onTextDelta: (d) => { if (version === conversationVersion) send("agent:delta", d); },
+      onTool: (name, input) => { if (version === conversationVersion) send("agent:tool", describeTool(name, input)); },
       onSession: (id) => {
+        if (version !== conversationVersion) return;
         if (cfg.sessionId !== id) {
           cfg.sessionId = id;
           saveConfig(cfg);
         }
       },
       onDone: (full) => {
+        if (version !== conversationVersion) return;
         send("agent:done", full);
         void speak(full);
       },
       onError: (m) => {
+        if (version !== conversationVersion) return;
         send("agent:error", m);
         void speak(m);
       },
       askPermission: async (toolName, input) => {
-        if (!win) return false;
+        if (!win || version !== conversationVersion) return false;
         win.show();
         const { response } = await dialog.showMessageBox(win, {
           type: "question",
@@ -260,7 +298,7 @@ function registerIpc() {
           message: "塔菲想要执行下面的操作，可以吗？",
           detail: describeTool(toolName, input),
         });
-        return response === 0;
+        return response === 0 && version === conversationVersion;
       },
     });
   });
@@ -295,5 +333,9 @@ app.whenReady().then(() => {
   setTimeout(() => stt.warmup?.().catch((e) => console.warn("[stt] 预加载失败", e)), 5000);
 });
 
-app.on("will-quit", () => globalShortcut.unregisterAll());
+app.on("will-quit", () => {
+  stopSpeech();
+  tts?.dispose?.();
+  globalShortcut.unregisterAll();
+});
 app.on("window-all-closed", () => app.quit());
