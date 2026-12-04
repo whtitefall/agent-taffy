@@ -49,6 +49,13 @@ class NoneStt implements SttProvider {
   }
 }
 
+class UnknownStt implements SttProvider {
+  constructor(private provider: unknown) {}
+  async transcribe(): Promise<string> {
+    throw new Error(`config.json 里的 stt.provider "${String(this.provider)}" 不认识（可选 sensevoice / http / module / none）`);
+  }
+}
+
 // ---------------- SenseVoice（本地） ----------------
 
 type SherpaRecognizer = {
@@ -230,7 +237,9 @@ export function createStt(cfg: SttConfig, env: SttEnv): SttProvider {
       return new HttpStt(cfg);
     case "module":
       return new ModuleStt(cfg, env.baseDir);
-    default:
+    case "none":
       return new NoneStt();
+    default:
+      return new UnknownStt((cfg as { provider?: unknown }).provider);
   }
 }

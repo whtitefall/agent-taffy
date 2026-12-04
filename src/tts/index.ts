@@ -43,6 +43,14 @@ class NoneTts implements TtsProvider {
   }
 }
 
+/** config.json 里写了不认识的提供者（拼错了，或者是别的版本写进去的）：交给 FallbackTts 改用默认音色并提示 */
+class UnknownTts implements TtsProvider {
+  constructor(private provider: unknown) {}
+  async synthesize(): Promise<TtsResult | null> {
+    throw new Error(`config.json 里的 tts.provider "${String(this.provider)}" 不认识（可选 edge / http / module / none）`);
+  }
+}
+
 class EdgeTts implements TtsProvider {
   private tts: MsEdgeTTS | null = null;
   constructor(private cfg: EdgeTtsConfig) {}
@@ -204,7 +212,10 @@ export function createTts(cfg: TtsConfig, baseDir = process.cwd(), onFallback?: 
       const custom = cfg.provider === "http" ? new HttpTts(cfg) : new ModuleTts(cfg, baseDir);
       return cfg.fallback === false ? custom : new FallbackTts(custom, new EdgeTts(DEFAULT_EDGE_TTS), onFallback);
     }
-    default:
+    case "none":
       return new NoneTts();
+    default:
+      // 不认识的提供者也别直接哑掉：用默认音色，并提示配置写错了
+      return new FallbackTts(new UnknownTts((cfg as { provider?: unknown }).provider), new EdgeTts(DEFAULT_EDGE_TTS), onFallback);
   }
 }
