@@ -1,0 +1,9 @@
+{
+  "name": "塔菲遥控",
+  "short_name": "塔菲",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#fff5f8",
+  "theme_color": "#fff5f8",
+  "icons": [{ "src": "icon.png", "sizes": "180x180", "type": "image/png" }]
+}

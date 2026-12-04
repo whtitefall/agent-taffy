@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld("taffy", {
   onVoiceToggle: on("voice:toggle"),
   onVoiceConfig: on("voice:config"),
   onOpenInput: on("open-input"),
+  onRemoteTurn: on("remote:turn"),
   onAudio: on("tts:play"),
   onAudioStop: on("tts:stop"),
   onAudioStatus: on("tts:status"),

@@ -250,6 +250,16 @@ api.onBubble((t) => {
   autoHide();
 });
 api.onOpenInput(() => openInput());
+// 手机遥控发来的话：桌面上的塔菲也跟着显示回复（不朗读）
+api.onRemoteTurn((text) => {
+  cancelVoiceInput(false);
+  stopAudio();
+  busy = true;
+  updateStopButton();
+  setBubbleText("");
+  toolLine.classList.add("hidden");
+  setHeard("📱 " + text);
+});
 
 // 小字提示（语音出错、设置重新加载等），不覆盖气泡里的回复
 let noteTimer = null;

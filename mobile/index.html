@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="塔菲">
+<meta name="theme-color" content="#fff5f8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="stylesheet" href="style.css">
+<title>塔菲</title>
+</head>
+<body>
+<header>
+  <div class="title"><span id="name">塔菲</span><span id="status" class="status">连接中…</span></div>
+  <button id="voiceBtn" class="icon" title="朗读回复" aria-label="朗读回复">🔈</button>
+  <button id="newBtn" class="icon" title="新对话" aria-label="新对话">＋</button>
+</header>
+
+<div id="stage"><canvas id="pet" width="192" height="208" hidden></canvas></div>
+
+<main id="log" aria-live="polite"></main>
+
+<div id="tool" class="tool" hidden></div>
+
+<form id="composer">
+  <textarea id="input" rows="1" placeholder="和塔菲说点什么…" enterkeyhint="send"></textarea>
+  <button id="sendBtn" type="submit">发送</button>
+  <button id="stopBtn" type="button" hidden>停止</button>
+</form>
+
+<dialog id="permDlg">
+  <form method="dialog">
+    <h3>塔菲想要执行操作</h3>
+    <pre id="permDetail"></pre>
+    <p class="countdown" id="permCountdown"></p>
+    <menu><button value="deny">拒绝</button><button value="allow" class="primary">允许</button></menu>
+  </form>
+</dialog>
+
+<dialog id="pairDlg">
+  <form id="pairForm" method="dialog">
+    <h3>还没配对</h3>
+    <p>在电脑上右键托盘里的塔菲 → 打开"手机遥控" → "手机配对二维码"，用 iPhone 相机扫码。也可以把链接里 <code>token=</code> 后面的配对码粘贴到这里：</p>
+    <input id="pairInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="配对码">
+    <menu><button value="ok" class="primary">连接</button></menu>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

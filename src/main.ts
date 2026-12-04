@@ -4,7 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
-import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
+import { ANIMATIONS, CELL_H, CELL_W, loadPet, type LoadedPet } from "./pet.js";
+import { RemoteControl } from "./remote/desktop.js";
+import type { RemotePet, RemoteSink } from "./remote/server.js";
 import { DEFAULT_STT_COMMON } from "./stt/config.js";
 import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
@@ -23,6 +25,8 @@ let tts: TtsProvider;
 let stt: SttProvider;
 let speech: AbortController | null = null;
 let conversationVersion = 0;
+let remote: RemoteControl;
+let remotePet: RemotePet | null | undefined;
 
 function send(channel: string, ...args: unknown[]) {
   if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -81,6 +85,16 @@ function buildTrayMenu() {
     { label: "和塔菲说话 (Alt+T)", click: () => send("open-input") },
     { label: `语音输入 (${voiceHotkey()})`, click: () => send("voice:toggle"), enabled: cfg.stt.provider !== "none" },
     { label: "开始新对话", click: () => newConversation() },
+    { type: "separator" },
+    {
+      label: "手机遥控",
+      type: "checkbox",
+      checked: cfg.remote.enabled,
+      click: (item) => void remote.setEnabled(item.checked).then(() => tray?.setContextMenu(buildTrayMenu())),
+    },
+    { label: "手机配对二维码…", click: () => void remote.showPairing(), enabled: cfg.remote.enabled },
+    { label: "复制配对链接", click: () => remote.copyLink(), enabled: cfg.remote.enabled },
+    { label: "重新生成配对码", click: () => void remote.resetToken(), enabled: cfg.remote.enabled },
     { type: "separator" },
     { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
     { label: "重新加载语音设置", click: () => reloadVoice() },
@@ -266,46 +280,96 @@ function registerIpc() {
   ipcMain.on("tts:stop-request", () => stopSpeech());
   ipcMain.on("agent:new", () => newConversation());
 
-  ipcMain.on("agent:send", (_e, text: string) => {
-    stopSpeech();
-    const version = conversationVersion;
-    void agent.send(text, {
-      onState: (s) => { if (version === conversationVersion) send("agent:state", s); },
-      onTextDelta: (d) => { if (version === conversationVersion) send("agent:delta", d); },
-      onTool: (name, input) => { if (version === conversationVersion) send("agent:tool", describeTool(name, input)); },
-      onSession: (id) => {
-        if (version !== conversationVersion) return;
-        if (cfg.sessionId !== id) {
-          cfg.sessionId = id;
-          saveConfig(cfg);
-        }
-      },
-      onDone: (full) => {
-        if (version !== conversationVersion) return;
-        send("agent:done", full);
-        void speak(full);
-      },
-      onError: (m) => {
-        if (version !== conversationVersion) return;
-        send("agent:error", m);
-        void speak(m);
-      },
-      askPermission: async (toolName, input) => {
-        if (!win || version !== conversationVersion) return false;
-        win.show();
-        const { response } = await dialog.showMessageBox(win, {
-          type: "question",
-          buttons: ["允许", "拒绝"],
-          defaultId: 1,
-          cancelId: 1,
-          title: "塔菲想要执行操作",
-          message: "塔菲想要执行下面的操作，可以吗？",
-          detail: describeTool(toolName, input),
-        });
-        return response === 0 && version === conversationVersion;
-      },
-    });
+  ipcMain.on("agent:send", (_e, text: string) => void runTurn(text));
+}
+
+/**
+ * 跑一轮对话。桌面上打字/语音时 phone 为空；手机遥控时传入 phone，
+ * 回复同时推给手机和桌面上的塔菲（桌面只显示不朗读，权限请求由手机确认）。
+ */
+function runTurn(text: string, phone?: RemoteSink): Promise<void> {
+  stopSpeech();
+  const version = conversationVersion;
+  const live = () => version === conversationVersion;
+  if (phone) send("remote:turn", text);
+  return agent.send(text, {
+    onState: (s) => { if (!live()) return; send("agent:state", s); phone?.onState(s); },
+    onTextDelta: (d) => { if (!live()) return; send("agent:delta", d); phone?.onTextDelta(d); },
+    onTool: (name, input) => {
+      if (!live()) return;
+      const detail = describeTool(name, input);
+      send("agent:tool", detail);
+      phone?.onTool(detail);
+    },
+    onSession: (id) => {
+      if (!live()) return;
+      if (cfg.sessionId !== id) {
+        cfg.sessionId = id;
+        saveConfig(cfg);
+      }
+    },
+    onDone: (full) => {
+      if (!live()) return phone?.onError("已经开始新对话了");
+      send("agent:done", full);
+      if (phone) phone.onDone(full);
+      else void speak(full);
+    },
+    onError: (m) => {
+      if (!live()) return phone?.onError(m);
+      send("agent:error", m);
+      if (phone) phone.onError(m);
+      else void speak(m);
+    },
+    askPermission: async (toolName, input) => {
+      if (!live()) return false;
+      if (phone) return phone.askPermission(toolName, describeTool(toolName, input));
+      if (!win) return false;
+      win.show();
+      const { response } = await dialog.showMessageBox(win, {
+        type: "question",
+        buttons: ["允许", "拒绝"],
+        defaultId: 1,
+        cancelId: 1,
+        title: "塔菲想要执行操作",
+        message: "塔菲想要执行下面的操作，可以吗？",
+        detail: describeTool(toolName, input),
+      });
+      return response === 0 && live();
+    },
   });
+}
+
+function getRemotePet(): RemotePet | null {
+  if (remotePet !== undefined) return remotePet;
+  const pet: LoadedPet | null = loadPet(cfg.petDir);
+  const m = pet?.spritesheetDataUrl.match(/^data:([^;]+);base64,(.*)$/s);
+  remotePet = pet && m
+    ? { name: pet.manifest.displayName, sheet: Buffer.from(m[2], "base64"), mime: m[1], cell: { w: CELL_W, h: CELL_H }, animations: ANIMATIONS }
+    : null;
+  return remotePet;
+}
+
+function setupRemote() {
+  remote = new RemoteControl(cfg, {
+    runTurn: (text, sink) => runTurn(text, sink),
+    busy: () => agent.busy,
+    cancel: () => {
+      stopSpeech();
+      agent.cancel();
+    },
+    newConversation: () => newConversation(),
+    getPet: getRemotePet,
+    synthesize: async (text, signal) => {
+      const t = speakable(text);
+      return t && cfg.tts.provider !== "none" ? tts.synthesize(t, signal) : null;
+    },
+    ttsEnabled: () => cfg.tts.provider !== "none",
+  }, {
+    webDir: path.join(ROOT, "mobile"),
+    save: () => saveConfig(cfg),
+    note: (m) => send("bubble:note", m),
+  });
+  void remote.apply();
 }
 
 app.whenReady().then(() => {
@@ -325,6 +389,7 @@ app.whenReady().then(() => {
 
   registerIpc();
   createWindow();
+  setupRemote();
   const pet = loadPet(cfg.petDir);
   createTray(pet?.spritesheetDataUrl ?? null);
 
@@ -339,6 +404,7 @@ app.whenReady().then(() => {
 });
 
 app.on("will-quit", () => {
+  void remote?.dispose();
   stopSpeech();
   tts?.dispose?.();
   globalShortcut.unregisterAll();

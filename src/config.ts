@@ -6,6 +6,19 @@ import { DEFAULT_EDGE_TTS, DEFAULT_LOCAL_TTS, type EdgeTtsConfig, type TtsConfig
 
 export type { SttConfig, TtsConfig };
 
+export interface RemoteConfig {
+  /** 是否开启手机遥控；默认关闭，在托盘菜单里打开 */
+  enabled: boolean;
+  /** 监听端口 */
+  port: number;
+  /** 配对码（第一次开启时自动生成）；改掉它就能让已配对的手机失效 */
+  token: string;
+  /** 默认只接受局域网地址；除非你知道自己在做什么，不要改成 true */
+  allowPublic?: boolean;
+}
+
+export const DEFAULT_REMOTE: RemoteConfig = { enabled: false, port: 8787, token: "" };
+
 export interface AppConfig {
   /** Claude 模型 ID */
   model: string;
@@ -25,6 +38,8 @@ export interface AppConfig {
   tts: TtsConfig;
   /** 语音输入（语音转文字） */
   stt: SttConfig;
+  /** 手机遥控（局域网接口），见 src/remote/server.ts */
+  remote: RemoteConfig;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -38,6 +53,7 @@ const DEFAULTS: AppConfig = {
   workDir: "",
   tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
+  remote: DEFAULT_REMOTE,
 };
 
 export function configPath(): string {
@@ -54,7 +70,7 @@ export function loadConfig(): AppConfig {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, JSON.stringify(DEFAULTS, null, 2), "utf8");
   }
-  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: resolveTts(user.tts), stt: resolveStt(user.stt) };
+  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: resolveTts(user.tts), stt: resolveStt(user.stt), remote: { ...DEFAULT_REMOTE, ...(user.remote ?? {}) } };
   if (!cfg.workDir) cfg.workDir = path.join(app.getPath("home"), "TaffyWorkspace");
   fs.mkdirSync(cfg.workDir, { recursive: true });
   return cfg;
