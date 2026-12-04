@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld("taffy", {
   onDone: on("agent:done"),
   onError: on("agent:error"),
   onBubble: on("bubble:set"),
+  onNote: on("bubble:note"),
   onOpenInput: on("open-input"),
   onAudio: on("tts:play"),
 });

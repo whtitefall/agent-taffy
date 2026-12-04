@@ -1,15 +1,40 @@
 import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
-import type { TtsConfig } from "../config.js";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./config.js";
 
 /**
  * 可插拔语音合成。返回音频字节和 MIME 类型，由渲染进程播放。
  *
- * 关于声音：本项目不包含、也不会训练任何真人主播的声音克隆。
- * 默认用微软 Edge 的通用中文女声；如果你有某个声音模型的合法使用权，
- * 可以把它部署成本地 HTTP 服务（例如 GPT-SoVITS 的 api_v2），用 "http" 提供者接进来。
+ * 内置三种来源：
+ *   - edge：微软 Edge 在线通用音色（默认）
+ *   - http：任何返回音频的 HTTP 服务（自定义模型接入点之一）
+ *   - module：你自己写的 JS 模块（自定义模型接入点之二，最灵活）
+ *
+ * 本项目不包含、也不会提供任何真人的声音克隆。接入点是通用的，请只接你有使用权的声音。
  */
+export interface TtsResult {
+  audio: Buffer;
+  mime: string;
+}
+
 export interface TtsProvider {
-  synthesize(text: string): Promise<{ audio: Buffer; mime: string } | null>;
+  /** 返回 null 表示这句不朗读 */
+  synthesize(text: string): Promise<TtsResult | null>;
+}
+
+/**
+ * "module" 提供者加载的模块需要满足的接口：
+ *   export function createTts(options) { return { async synthesize(text) { ... } } }
+ * synthesize 返回 { audio, mime }，audio 可以是 Buffer / Uint8Array / ArrayBuffer；返回 null 表示不读。
+ * 也可以用 default 导出代替 createTts。
+ */
+export interface TtsPlugin {
+  synthesize(text: string): Promise<TtsPluginResult | null> | TtsPluginResult | null;
+}
+export interface TtsPluginResult {
+  audio: Buffer | Uint8Array | ArrayBuffer;
+  mime?: string;
 }
 
 class NoneTts implements TtsProvider {
@@ -20,7 +45,7 @@ class NoneTts implements TtsProvider {
 
 class EdgeTts implements TtsProvider {
   private tts: MsEdgeTTS | null = null;
-  constructor(private cfg: Extract<TtsConfig, { provider: "edge" }>) {}
+  constructor(private cfg: EdgeTtsConfig) {}
 
   private async client(): Promise<MsEdgeTTS> {
     if (!this.tts) {
@@ -51,16 +76,96 @@ class HttpTts implements TtsProvider {
   async synthesize(text: string) {
     const method = this.cfg.method ?? (this.cfg.body ? "POST" : "GET");
     const url = this.cfg.url.replaceAll("{text}", encodeURIComponent(text));
-    const body = this.cfg.body ? JSON.stringify(fill(this.cfg.body, text)) : undefined;
+    const body = method === "POST" && this.cfg.body ? JSON.stringify(fill(this.cfg.body, text)) : undefined;
     const res = await fetch(url, {
       method,
-      body: method === "POST" ? body : undefined,
+      body,
       headers: { ...(body ? { "content-type": "application/json" } : {}), ...(this.cfg.headers ?? {}) },
+      signal: AbortSignal.timeout(this.cfg.timeoutMs ?? 60_000),
     });
-    if (!res.ok) throw new Error(`TTS 服务返回 ${res.status}`);
-    const mime = res.headers.get("content-type")?.split(";")[0] || "audio/wav";
-    return { audio: Buffer.from(await res.arrayBuffer()), mime };
+    if (!res.ok) throw new Error(`语音服务返回 HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
+
+    if (this.cfg.audioField) {
+      const json = (await res.json()) as unknown;
+      const value = getPath(json, this.cfg.audioField);
+      if (typeof value !== "string" || !value) throw new Error(`语音服务的返回里没有找到字段 ${this.cfg.audioField}`);
+      return decodeBase64Audio(value, this.cfg.audioMime ?? "audio/wav");
+    }
+
+    const mime = res.headers.get("content-type")?.split(";")[0]?.trim() || "audio/wav";
+    if (!mime.startsWith("audio/") && mime !== "application/octet-stream") {
+      throw new Error(`语音服务返回的不是音频（${mime}）。如果它返回 JSON，请在配置里设置 audioField`);
+    }
+    return { audio: Buffer.from(await res.arrayBuffer()), mime: mime === "application/octet-stream" ? "audio/wav" : mime };
   }
+}
+
+class ModuleTts implements TtsProvider {
+  private plugin: Promise<TtsPlugin> | null = null;
+  constructor(
+    private cfg: Extract<TtsConfig, { provider: "module" }>,
+    private baseDir: string,
+  ) {}
+
+  private load(): Promise<TtsPlugin> {
+    if (!this.plugin) {
+      const file = path.resolve(this.baseDir, this.cfg.path);
+      // 加时间戳，托盘里“重新加载语音设置”时能读到改过的代码
+      const url = `${pathToFileURL(file).href}?v=${Date.now()}`;
+      this.plugin = import(url).then(async (mod) => {
+        const factory = mod.createTts ?? mod.default;
+        const p = typeof factory === "function" ? await factory(this.cfg.options ?? {}) : factory;
+        if (!p || typeof p.synthesize !== "function") {
+          throw new Error(`${this.cfg.path} 需要导出 createTts(options)，并返回带 synthesize(text) 的对象`);
+        }
+        return p as TtsPlugin;
+      });
+      this.plugin.catch(() => (this.plugin = null)); // 加载失败下次重试
+    }
+    return this.plugin;
+  }
+
+  async synthesize(text: string) {
+    const plugin = await this.load();
+    const r = await plugin.synthesize(text);
+    if (!r) return null;
+    return { audio: toBuffer(r.audio), mime: r.mime || "audio/wav" };
+  }
+}
+
+/** 自定义语音出错时改用默认音色，保证塔菲总能说话 */
+class FallbackTts implements TtsProvider {
+  constructor(
+    private primary: TtsProvider,
+    private backup: TtsProvider,
+    private onFallback?: (err: unknown) => void,
+  ) {}
+
+  async synthesize(text: string) {
+    try {
+      return await this.primary.synthesize(text);
+    } catch (e) {
+      this.onFallback?.(e);
+      return this.backup.synthesize(text);
+    }
+  }
+}
+
+function toBuffer(a: Buffer | Uint8Array | ArrayBuffer): Buffer {
+  if (Buffer.isBuffer(a)) return a;
+  if (a instanceof ArrayBuffer) return Buffer.from(a);
+  return Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+}
+
+function decodeBase64Audio(value: string, defaultMime: string): TtsResult {
+  const m = /^data:([^;,]+)(?:;[^,]*)?,(.*)$/s.exec(value);
+  return m
+    ? { audio: Buffer.from(m[2]!, "base64"), mime: m[1]! }
+    : { audio: Buffer.from(value, "base64"), mime: defaultMime };
+}
+
+function getPath(obj: unknown, dotted: string): unknown {
+  return dotted.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), obj);
 }
 
 function fill(v: unknown, text: string): unknown {
@@ -86,12 +191,19 @@ export function speakable(text: string, max = 200): string {
   return t;
 }
 
-export function createTts(cfg: TtsConfig): TtsProvider {
+/**
+ * @param baseDir   "module" 提供者相对路径的基准目录（项目根目录）
+ * @param onFallback 自定义语音出错、改用默认音色时回调
+ */
+export function createTts(cfg: TtsConfig, baseDir = process.cwd(), onFallback?: (err: unknown) => void): TtsProvider {
   switch (cfg.provider) {
     case "edge":
       return new EdgeTts(cfg);
     case "http":
-      return new HttpTts(cfg);
+    case "module": {
+      const custom = cfg.provider === "http" ? new HttpTts(cfg) : new ModuleTts(cfg, baseDir);
+      return cfg.fallback === false ? custom : new FallbackTts(custom, new EdgeTts(DEFAULT_EDGE_TTS), onFallback);
+    }
     default:
       return new NoneTts();
   }

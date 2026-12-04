@@ -69,6 +69,9 @@ function createTray(sheetDataUrl: string | null) {
       { label: "和塔菲说话 (Alt+T)", click: () => send("open-input") },
       { label: "开始新对话", click: () => newConversation() },
       { type: "separator" },
+      { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
+      { label: "重新加载语音设置", click: () => reloadTts() },
+      { type: "separator" },
       { label: "打开配置文件", click: () => shell.openPath(configPath()) },
       { label: "打开工作目录", click: () => shell.openPath(cfg.workDir) },
       { type: "separator" },
@@ -91,14 +94,38 @@ function describeTool(name: string, input: Record<string, unknown>): string {
   return detail ? `${name}: ${detail.slice(0, 300)}` : name;
 }
 
-async function speak(text: string) {
+const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+let fallbackNoted = false;
+function setupTts() {
+  fallbackNoted = false;
+  tts = createTts(cfg.tts, ROOT, (err) => {
+    console.warn("[tts] 自定义语音出错，改用默认音色：", err);
+    if (!fallbackNoted) {
+      fallbackNoted = true; // 每次加载只提示一次，免得刷屏
+      send("bubble:note", `自定义语音出错，先用默认音色顶上：${errMsg(err)}`);
+    }
+  });
+}
+
+function reloadTts() {
+  cfg.tts = loadConfig().tts;
+  setupTts();
+  send("bubble:note", `语音设置已重新加载（${cfg.tts.provider}）`);
+  void speak("语音设置已经更新啦，听听看～", true);
+}
+
+/** report 为 true 时把错误显示在气泡里（试听时用） */
+async function speak(text: string, report = false) {
   const t = speakable(text);
   if (!t) return;
   try {
     const r = await tts.synthesize(t);
     if (r) send("tts:play", { b64: r.audio.toString("base64"), mime: r.mime });
+    else if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none，或插件返回了 null）");
   } catch (e) {
     console.warn("[tts]", e);
+    if (report) send("bubble:note", `语音出错：${errMsg(e)}`);
   }
 }
 
@@ -175,7 +202,7 @@ app.whenReady().then(() => {
   cfg = loadConfig();
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
   agent = new TaffyAgent(cfg, persona);
-  tts = createTts(cfg.tts);
+  setupTts();
 
   registerIpc();
   createWindow();

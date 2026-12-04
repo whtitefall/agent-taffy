@@ -205,6 +205,7 @@ api.onDelta((d) => {
 });
 api.onTool((desc) => {
   toolLine.textContent = "🔧 " + desc;
+  toolLine.classList.remove("note");
   toolLine.classList.remove("hidden");
   showBubble();
 });
@@ -223,6 +224,20 @@ api.onBubble((t) => {
   autoHide();
 });
 api.onOpenInput(() => openInput());
+
+// 小字提示（语音出错、设置重新加载等），不覆盖气泡里的回复
+let noteTimer = null;
+api.onNote((t) => {
+  toolLine.textContent = "⚠ " + t;
+  toolLine.classList.add("note");
+  toolLine.classList.remove("hidden");
+  showBubble();
+  autoHide();
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => {
+    if (!busy) toolLine.classList.add("hidden");
+  }, 10000);
+});
 
 // ---------- 语音 ----------
 let currentAudio = null;

@@ -49,7 +49,7 @@ npm start
 | 拖动塔菲 | 带着她走，会播左右跑的动画 |
 | 双击塔菲 | 挥手 |
 | 输入 `/new` | 开始新对话（默认会记住上次的对话） |
-| 托盘图标右键 | 显示/隐藏、新对话、打开配置、打开工作目录、退出 |
+| 托盘图标右键 | 显示/隐藏、新对话、试听语音、重新加载语音设置、打开配置、打开工作目录、退出 |
 
 塔菲的动作会跟着助手状态变化：思考时“等待”，调用工具时“干活中”，写回复时“审阅”，完成后“跳”，出错时“失败”。
 
@@ -79,29 +79,50 @@ npm start
 
 ## 语音
 
-语音合成是可插拔的（`src/tts/index.ts`）：
+默认用微软 Edge 的通用中文女声“晓伊”，不需要密钥。想换别的 Edge 音色，改 `voice` 就行（比如 `zh-CN-XiaoxiaoNeural`），`rate` 和 `pitch` 调语速和音调。
 
-- `"edge"`（默认）：微软 Edge 在线语音，用的是通用可爱女声“晓伊”，不需要密钥。可以换成别的 voice，比如 `zh-CN-XiaoxiaoNeural`。
-- `"http"`：接你自己部署的声音模型服务，比如本地 GPT-SoVITS 的 api_v2：
+另外预留了两个**通用的语音模型接入点**，不绑定任何具体模型，你部署了什么模型都能接：
 
-  ```json
-  "tts": {
-    "provider": "http",
-    "url": "http://127.0.0.1:9880/tts",
-    "body": {
-      "text": "{text}",
-      "text_lang": "zh",
-      "ref_audio_path": "D:/voices/my_voice.wav",
-      "prompt_lang": "zh",
-      "media_type": "wav"
-    }
-  }
-  ```
+### 方式一：HTTP 服务（`"provider": "http"`）
 
-  `{text}` 会被替换成要朗读的内容，服务返回音频即可。
-- `"none"`：关闭语音。
+适合模型已经跑成一个本地或远程的 HTTP 服务。程序把要朗读的文字发过去，拿回音频播放。
 
-**关于塔菲本人的声音**：本项目不包含、也不会提供永雏塔菲本人的声音克隆。未经主播本人同意训练或分发她的声音克隆有法律和伦理问题。`http` 接口留给你接入你有合法使用权的声音模型。
+```json
+"tts": {
+  "provider": "http",
+  "url": "http://127.0.0.1:8000/tts",
+  "body": { "text": "{text}" }
+}
+```
+
+- `{text}` 会被替换成要朗读的文字。写在 `url` 里会自动 URL 编码；写在 `body` 里可以放在任意层级的字符串中。
+- 有 `body` 时发 POST JSON，没有就发 GET。需要鉴权头的话用 `headers`。
+- 服务直接返回音频（wav / mp3 / ogg）就行。如果返回的是 JSON，用 `audioField` 指出 base64 音频所在的字段，例如 `"audioField": "data.audio"`，再用 `audioMime` 说明格式（默认 `audio/wav`）。字段值也可以是 `data:audio/...;base64,...`。
+- `timeoutMs` 设超时，默认 60 秒。
+
+### 方式二：自定义模块（`"provider": "module"`）
+
+适合需要自己写点代码的情况，比如调用命令行程序、Python 脚本或者某个 SDK。复制 [`tts-plugins/example.mjs`](tts-plugins/example.mjs)，在 `synthesize(text)` 里调用你的模型，返回 `{ audio, mime }`：
+
+```json
+"tts": {
+  "provider": "module",
+  "path": "tts-plugins/my-voice.mjs",
+  "options": {}
+}
+```
+
+- `path` 相对项目根目录，也可以写绝对路径；`options` 会原样传给模块的 `createTts(options)`。
+- 模板本身不调用任何模型，只给每句话生成一声提示音，可以先用它确认流程通了。
+- 接口约定写在模板开头的注释里。
+
+### 调试和兜底
+
+- 托盘菜单“试听语音”读一句测试语；“重新加载语音设置”重新读取配置和插件代码，不用重启。
+- 两种自定义方式都默认开启 `"fallback": true`：模型出错时这句改用默认音色读，并在气泡里小字提示一次错误原因。想直接看到失败就设成 `false`。
+- `"provider": "none"` 关闭语音。
+
+**关于塔菲本人的声音**：本项目不包含、也不会提供永雏塔菲本人的声音克隆。未经本人同意训练或使用真人的声音克隆有法律和伦理问题，接入点请只接你有合法使用权的声音。
 
 ## 素材说明
 
@@ -113,7 +134,8 @@ npm start
 src/main.ts      Electron 主进程：透明窗口、托盘、拖动、权限弹窗、IPC
 src/agent.ts     Claude Agent SDK 封装：流式输出、工具状态、会话续接、权限回调
 src/pet.ts       Codex 宠物包加载与动画定义（8×9 图集，每格 192×208）
-src/tts/         可插拔语音合成
+src/tts/         可插拔语音合成（edge / http / module）
+tts-plugins/     自定义语音模块模板
 src/preload.cjs  安全桥接
 renderer/        画布动画、气泡、输入框
 prompts/taffy.md 人设提示词

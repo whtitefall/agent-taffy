@@ -81,6 +81,11 @@ body {
   text-overflow: ellipsis;
 }
 
+#tool-line.note {
+  white-space: normal;
+  word-break: break-word;
+}
+
 #input-row {
   display: flex;
   gap: 6px;

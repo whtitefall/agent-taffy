@@ -1,28 +1,9 @@
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./tts/config.js";
 
-export type TtsConfig =
-  | { provider: "none" }
-  | {
-      provider: "edge";
-      /** 微软 Edge 在线语音名，默认是可爱的通用女声“晓伊” */
-      voice: string;
-      rate?: string;
-      pitch?: string;
-    }
-  | {
-      provider: "http";
-      /**
-       * 你自己有使用权的声音模型服务（如本地 GPT-SoVITS api_v2）。
-       * URL 里的 {text} 会被替换成 URL 编码后的文本；返回体需是音频（wav/mp3/ogg）。
-       */
-      url: string;
-      method?: "GET" | "POST";
-      /** POST 时的 JSON 模板，字符串值里的 {text} 会被替换 */
-      body?: Record<string, unknown>;
-      headers?: Record<string, string>;
-    };
+export type { TtsConfig };
 
 export interface AppConfig {
   /** Claude 模型 ID */
@@ -52,12 +33,7 @@ const DEFAULTS: AppConfig = {
   petDir: "",
   scale: 0.75,
   workDir: "",
-  tts: {
-    provider: "edge",
-    voice: "zh-CN-XiaoyiNeural",
-    rate: "+5%",
-    pitch: "+15%",
-  },
+  tts: DEFAULT_EDGE_TTS,
 };
 
 export function configPath(): string {
@@ -74,10 +50,16 @@ export function loadConfig(): AppConfig {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, JSON.stringify(DEFAULTS, null, 2), "utf8");
   }
-  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: { ...DEFAULTS.tts, ...(user.tts ?? {}) } as TtsConfig };
+  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: resolveTts(user.tts) };
   if (!cfg.workDir) cfg.workDir = path.join(app.getPath("home"), "TaffyWorkspace");
   fs.mkdirSync(cfg.workDir, { recursive: true });
   return cfg;
+}
+
+/** 只有 edge 才补默认值，其他提供者按用户写的原样使用 */
+function resolveTts(user: Partial<TtsConfig> | undefined): TtsConfig {
+  if (!user || !user.provider || user.provider === "edge") return { ...DEFAULT_EDGE_TTS, ...(user ?? {}) } as EdgeTtsConfig;
+  return user as TtsConfig;
 }
 
 export function saveConfig(cfg: AppConfig): void {
