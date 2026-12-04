@@ -114,7 +114,7 @@ body {
   gap: 6px;
   margin-top: 8px;
 }
-#bubble-text:empty + #tool-line.hidden + #voice-line.hidden + #input-row {
+#bubble-text:empty + #tool-line.hidden + #voice-line.hidden + #stop.hidden + #input-row {
   margin-top: 0;
 }
 #input {
@@ -150,10 +150,13 @@ body {
   }
 }
 
+/* 不放在输入框那一行里：用语音说话时输入框是收起的，也要能点“停” */
 #stop {
+  display: block;
+  margin: 6px 0 0 auto;
   border: none;
   border-radius: 8px;
-  padding: 0 10px;
+  padding: 3px 12px;
   background: var(--accent);
   color: #fff;
   font: inherit;

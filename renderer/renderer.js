@@ -151,7 +151,7 @@ function showBubble() {
 function autoHide(ms = 25000) {
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
-    if (busy || rec || transcribing || !inputRow.classList.contains("hidden") || bubble.matches(":hover")) return autoHide(5000);
+    if (busy || rec || transcribing || generatingSpeech || playingSpeech || !inputRow.classList.contains("hidden") || bubble.matches(":hover")) return autoHide(5000);
     bubble.classList.add("hidden");
   }, ms);
 }
@@ -278,6 +278,8 @@ api.onAudioStatus((message) => {
   }
 });
 api.onAudio(({ b64, mime }) => {
+  // 正在录音或识别时不播放（会被录进去），这句旧回复就不读了
+  if (rec || transcribing) return;
   stopAudio();
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -330,7 +332,7 @@ async function startListening() {
   if (rec || transcribing) return;
   if (!voiceCfg.enabled) return showNote("语音输入已关闭（配置里 stt.provider 为 none）");
   if (busy) return showNote("塔菲还在忙上一件事，等她说完再叫她吧");
-  if (currentAudio) currentAudio.pause(); // 别把塔菲自己的声音录进去
+  stopAudio(); // 别把塔菲自己的声音录进去
 
   let stream;
   try {
