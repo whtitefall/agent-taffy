@@ -308,7 +308,20 @@ function registerIpc() {
   });
 }
 
+// 固定数据目录：打包成应用后名字是“塔菲”，不固定的话 Electron 会换到一个新的空目录，
+// 原来的配置、语音设置和识别模型就都找不到了
+app.setPath("userData", path.join(app.getPath("appData"), "agent-taffy"));
+
+// 装好的应用只开一个：再双击图标时，把已经在桌面上的塔菲叫出来（开发时 npm start 不受影响）
+const gotSingleInstanceLock = !app.isPackaged || app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) app.exit(0);
+app.on("second-instance", () => {
+  win?.show();
+  send("open-input");
+});
+
 app.whenReady().then(() => {
+  if (!gotSingleInstanceLock) return;
   cfg = loadConfig();
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
   agent = new TaffyAgent(cfg, persona);

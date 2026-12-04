@@ -12,3 +12,7 @@ key.txt
 .env.*
 __pycache__/
 *.pyc
+# 打包输出，以及打包时用个人宠物素材生成的图标
+release/
+build/icon.ico
+build/icon.png

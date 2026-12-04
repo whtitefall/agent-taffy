@@ -238,3 +238,19 @@ prompts/taffy.md 人设提示词
 ```
 
 `npm run typecheck` 做类型检查，`npm test` 运行自动检查，`npm run voice:check` 运行真实本地语音检查。
+
+## 打包成双击打开的应用（Windows）
+
+```powershell
+npm ci
+npm run dist
+```
+
+会在 `release\` 里生成 `agent-taffy-setup-0.1.0.exe`。双击安装（只装给当前用户，不需要管理员权限），桌面和开始菜单会出现“塔菲”图标，以后双击就能打开。改了代码以后重新 `npm run dist` 再装一次就是更新。
+
+- 安装包只带运行需要的文件，不含 `key.txt`、`config.json`、宠物素材、`scripts\`、`docs\` 和测试。
+- 装好的应用和 `npm start` 共用同一份配置、识别模型（`%APPDATA%\agent-taffy`）和 Claude 登录（`%USERPROFILE%\.claude`）。
+- 宠物素材照常从 `~/.codex/pets/ace-taffy` 读取。应用图标是打包时用这份素材现生成的，不提交到仓库；找不到素材时用一个粉色的默认图标。
+- 塔菲已经开着时再双击图标，不会再开一个，而是把输入框叫出来。
+- 卸载：Windows 设置 → 应用 → 已安装的应用 → 塔菲。卸载不会删除配置和模型。
+- 安装包没有签名，只适合自己电脑上用。
