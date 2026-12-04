@@ -7,8 +7,7 @@ export type EdgeTtsConfig = {
 };
 
 /**
- * 语音设置。默认用 Edge 通用音色；"http" 和 "module" 是预留给自定义语音模型的接入点，
- * 不绑定任何具体模型，接什么由你决定（请只接你有使用权的声音）。
+ * 语音设置。默认调用本机 Taffy-Bert-VITS2；也支持 Edge 和自定义语音模块。
  */
 export type TtsConfig =
   | { provider: "none" }
@@ -50,4 +49,16 @@ export const DEFAULT_EDGE_TTS: EdgeTtsConfig = {
   voice: "zh-CN-XiaoyiNeural",
   rate: "+5%",
   pitch: "+15%",
+};
+
+export const DEFAULT_LOCAL_TTS: Extract<TtsConfig, { provider: "http" }> = {
+  provider: "http",
+  url: "http://127.0.0.1:9880/tts",
+  method: "POST",
+  timeoutMs: 120000,
+  fallback: false,
+  body: {
+    text: "{text}", speaker: "taffy", sdp_ratio: 0.2,
+    noise_scale: 0.6, noise_scale_w: 0.8, length_scale: 1,
+  },
 };

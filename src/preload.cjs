@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("taffy", {
   dragEnd: () => ipcRenderer.send("drag:end"),
   send: (text) => ipcRenderer.send("agent:send", text),
   cancel: () => ipcRenderer.send("agent:cancel"),
+  stopSpeech: () => ipcRenderer.send("tts:stop-request"),
   newConversation: () => ipcRenderer.send("agent:new"),
   onState: on("agent:state"),
   onDelta: on("agent:delta"),

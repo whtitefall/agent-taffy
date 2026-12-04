@@ -7,11 +7,11 @@ import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./config.j
  * 可插拔语音合成。返回音频字节和 MIME 类型，由渲染进程播放。
  *
  * 内置三种来源：
- *   - edge：微软 Edge 在线通用音色（默认）
+ *   - edge：微软 Edge 在线通用音色
  *   - http：任何返回音频的 HTTP 服务（自定义模型接入点之一）
  *   - module：你自己写的 JS 模块（自定义模型接入点之二，最灵活）
  *
- * 本项目不包含、也不会提供任何真人的声音克隆。接入点是通用的，请只接你有使用权的声音。
+ * 默认通过 http 调用本机 Taffy-Bert-VITS2，模型权重位于应用数据目录。
  */
 export interface TtsResult {
   audio: Buffer;

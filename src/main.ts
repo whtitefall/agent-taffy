@@ -196,6 +196,7 @@ async function speak(text: string, report = false) {
   } catch (e) {
     if (speech !== current || current.signal.aborted) return;
     console.warn("[tts]", e);
+    send("tts:status", null);
     if (report) send("bubble:note", `语音出错：${errMsg(e)}`);
     else send("tts:status", `语音暂不可用：${errMsg(e)}`);
   } finally {
@@ -225,11 +226,13 @@ function registerIpc() {
 
   // 语音输入：渲染进程录好 16kHz 单声道 PCM，这里转成文字
   ipcMain.handle("voice:transcribe", async (_e, buf: unknown, sampleRate: unknown) => {
-    if (!(buf instanceof ArrayBuffer) || typeof sampleRate !== "number" || sampleRate < 8000 || sampleRate > 48000) {
+    if (!(buf instanceof ArrayBuffer) || !buf.byteLength || buf.byteLength % 4 !== 0 ||
+        typeof sampleRate !== "number" || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000) {
       return { error: "录音数据格式不对" };
     }
     const samples = new Float32Array(buf);
     if (samples.length > sampleRate * 120) return { error: "录音太长了" };
+    if (samples.some((sample) => !Number.isFinite(sample))) return { error: "录音包含无效采样值" };
     try {
       const text = await stt.transcribe({ samples, sampleRate, wav: encodeWav(samples, sampleRate) });
       return { text };
@@ -260,6 +263,7 @@ function registerIpc() {
     stopSpeech();
     agent.cancel();
   });
+  ipcMain.on("tts:stop-request", () => stopSpeech());
   ipcMain.on("agent:new", () => newConversation());
 
   ipcMain.on("agent:send", (_e, text: string) => {
@@ -312,11 +316,12 @@ app.whenReady().then(() => {
   setupStt();
 
   // 只放行麦克风（语音输入用），其他权限一律拒绝
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
-    callback(permission === "media" && types.length > 0 && types.every((t) => t === "audio"));
+    callback(wc === win?.webContents && permission === "media" && types.length > 0 && types.every((t) => t === "audio"));
   });
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === "media");
+  session.defaultSession.setPermissionCheckHandler((wc, permission, _origin, details) =>
+    wc === win?.webContents && permission === "media" && details.mediaType === "audio");
 
   registerIpc();
   createWindow();

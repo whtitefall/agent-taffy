@@ -2,7 +2,7 @@ import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_STT, resolveStt, type SttConfig } from "./stt/config.js";
-import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./tts/config.js";
+import { DEFAULT_EDGE_TTS, DEFAULT_LOCAL_TTS, type EdgeTtsConfig, type TtsConfig } from "./tts/config.js";
 
 export type { SttConfig, TtsConfig };
 
@@ -36,7 +36,7 @@ const DEFAULTS: AppConfig = {
   petDir: "",
   scale: 0.75,
   workDir: "",
-  tts: DEFAULT_EDGE_TTS,
+  tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
 };
 
@@ -62,7 +62,8 @@ export function loadConfig(): AppConfig {
 
 /** 只有 edge 才补默认值，其他提供者按用户写的原样使用 */
 function resolveTts(user: Partial<TtsConfig> | undefined): TtsConfig {
-  if (!user || !user.provider || user.provider === "edge") return { ...DEFAULT_EDGE_TTS, ...(user ?? {}) } as EdgeTtsConfig;
+  if (!user || !user.provider) return { ...DEFAULT_LOCAL_TTS, ...(user ?? {}) } as TtsConfig;
+  if (user.provider === "edge") return { ...DEFAULT_EDGE_TTS, ...user } as EdgeTtsConfig;
   return user as TtsConfig;
 }
 

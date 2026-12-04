@@ -1,0 +1,10 @@
+numpy==1.26.4
+scipy==1.14.1
+numba==0.60.0
+transformers==4.44.2
+huggingface-hub==0.26.5
+jieba==0.42.1
+pypinyin==0.53.0
+cn2an==0.5.23
+fastapi==0.115.6
+uvicorn==0.32.1

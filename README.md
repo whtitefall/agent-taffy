@@ -4,14 +4,18 @@
 
 形象直接使用 Codex 宠物包格式，所以 [codex-pets.net](https://codex-pets.net/) 上的宠物（包括 Ace Taffy）都能直接用。
 
+**给接手部署的 agent**：先读 [AGENTS.md](AGENTS.md) 和 [本地部署手册](docs/LOCAL_DEPLOYMENT.md)。手册包含全新机器安装顺序、CPU/GPU 两种路径、自定义目录/端口、成功标准、停止服务与常见错误。语音验证无需 Claude 登录或真实麦克风。
+
 ## 快速开始（Windows）
 
-需要 Node.js 20+。
+支持 Windows 10/11 x64，需要 Git、Node.js 20+（推荐 22+）和 Python 3.11 x64。NVIDIA 显卡可使用 CUDA 加速，无显卡时可选择 CPU。识别使用 CPU，不需要额外 Python 环境。建议预留至少 15GB 磁盘空间，用于模型、Python 环境和安装缓存。
 
 ```powershell
 git clone https://github.com/whtitefall/agent-taffy
 cd agent-taffy
-npm install
+npm ci
+node --version
+py -3.11 --version
 ```
 
 **1. 放入宠物素材（只在本地，不会提交到仓库）**
@@ -35,11 +39,31 @@ node_modules\@anthropic-ai\claude-agent-sdk-win32-x64\claude.exe auth login
 
 **3. 启动**
 
+首次安装本地语音环境和模型（当前机器已经安装过则跳过）：
+
 ```powershell
-npm start
+npm run tts:setup
 ```
 
-塔菲会出现在屏幕右下角。
+模型与 Python 环境放在 `%LOCALAPPDATA%\agent-taffy\tts`，不进入 OneDrive 或 Git。安装脚本从 [Taffy-Bert-VITS2](https://huggingface.co/spaces/songdaooi/Taffy-Bert-VITS2/tree/main) 下载固定版本的推理文件，并校验权重哈希。
+
+先启动后台语音服务并检查整条语音链（首次会另外下载约 228MiB SenseVoice 识别模型）：
+
+```powershell
+npm.cmd run tts:start -- -Background
+Invoke-RestMethod http://127.0.0.1:9880/health
+npm run voice:check
+```
+
+健康检查应返回 `ready: true`、`sample_rate: 44100`，语音检查最后应显示“检查成功”。模型加载期间 `/health` 返回 503，启动脚本会等待就绪。确认语音正常后，启动桌宠：
+
+```powershell
+npm run start:local
+```
+
+塔菲会出现在屏幕右下角。语音服务已经运行时会复用；单独运行 `npm start` 只启动桌宠。
+
+没有 NVIDIA 显卡时，将安装命令改为 `npm.cmd run tts:setup -- -CpuOnly`。没有 `py` 启动器时使用 `npm.cmd run tts:setup -- -Python "C:\Python311\python.exe"`。完整 CPU、自定义目录及端口示例见[部署手册](docs/LOCAL_DEPLOYMENT.md#cpu-部署)。
 
 ## 怎么用
 
@@ -68,7 +92,11 @@ npm start
   "petDir": "",
   "scale": 0.75,
   "workDir": "",
-  "tts": { "provider": "edge", "voice": "zh-CN-XiaoyiNeural", "rate": "+5%", "pitch": "+15%" },
+  "tts": {
+    "provider": "http", "url": "http://127.0.0.1:9880/tts",
+    "method": "POST", "body": { "text": "{text}", "speaker": "taffy" },
+    "timeoutMs": 120000, "fallback": false
+  },
   "stt": { "provider": "sensevoice", "language": "auto", "autoSend": true, "hotkey": "Alt+V", "silenceMs": 1200, "maxSeconds": 30 }
 }
 ```
@@ -81,9 +109,20 @@ npm start
 
 ## 语音朗读
 
-默认用微软 Edge 的通用中文女声“晓伊”，不需要密钥。想换别的 Edge 音色，改 `voice` 就行（比如 `zh-CN-XiaoxiaoNeural`），`rate` 和 `pitch` 调语速和音调。
+默认使用本机 Taffy-Bert-VITS2，通过 `http://127.0.0.1:9880/tts` 返回 WAV 音频。服务自动选择 CUDA 或 CPU；两类语音模型都下载完成后，语音输入和朗读均可离线运行。聊天回复仍由 Claude 在线生成。
 
-另外预留了两个**通用的语音模型接入点**，不绑定任何具体模型，你部署了什么模型都能接：
+`npm run start:local` 会在后台启动模型服务。查看服务日志用 `%LOCALAPPDATA%\agent-taffy\tts\server.stderr.log`。要在前台运行服务，可运行 `npm run tts:start`。
+
+安装脚本支持 `-Python`、`-DataDir`、`-Port` 和 `-CpuOnly`；启动脚本支持 `-DataDir`、`-Port`、`-Device auto|cuda|cpu` 和 `-Background`。Windows PowerShell 下带参数的命令使用 `npm.cmd`，避免 `npm.ps1` 丢失参数：
+
+```powershell
+npm.cmd run tts:start -- -Background -Device cuda
+```
+
+`tts:setup` 会保留其他配置并备份原配置文件，将语音输入设为 SenseVoice、朗读设为本地 Taffy。修改前先退出正在运行的桌宠，避免旧进程将内存中的设置写回文件。
+重装依赖或切换 CPU/CUDA 版 PyTorch 前，还需先停止后台 TTS 服务，避免 Windows DLL 占用；停止方法见[部署手册](docs/LOCAL_DEPLOYMENT.md#文件位置和服务生命周期)。
+
+也可改用 Edge 通用女声：`"tts": { "provider": "edge", "voice": "zh-CN-XiaoyiNeural", "rate": "+5%", "pitch": "+15%" }`，或使用下面的通用接口：
 
 ### 方式一：HTTP 服务（`"provider": "http"`）
 
@@ -124,11 +163,13 @@ npm start
 - 两种自定义方式都默认开启 `"fallback": true`：模型出错时这句改用默认音色读，并在气泡里小字提示一次错误原因。想直接看到失败就设成 `false`。
 - `"provider": "none"` 关闭语音。
 
-**关于塔菲本人的声音**：本项目不包含、也不会提供永雏塔菲本人的声音克隆。未经本人同意训练或使用真人的声音克隆有法律和伦理问题，接入点请只接你有合法使用权的声音。
+本仓库不包含模型权重，权重保存在本机应用数据目录。
 
 ## 语音输入
 
 按 `Alt+V`（或点输入框旁的 🎤）开始说话，说完停顿一下会自动结束、识别成文字发给塔菲。气泡顶上会显示识别出来的话。
+
+开始录音时会停止旧语音，避免把塔菲自己的声音录进去。`Esc` 或“停”按钮可取消录音/识别；开始新对话、打字发送或重新加载语音设置时，旧的识别结果会丢弃。
 
 **默认是本地离线识别**：用 [SenseVoice Small](https://github.com/FunAudioLLM/SenseVoice)（通过 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 运行），中文效果好，也能听懂英语、日语、韩语和粤语，中英混说也行，会自动加标点。
 
@@ -164,7 +205,17 @@ npm start
 
 改完配置在托盘点“重新加载语音设置”即可，不用重启。
 
-**听不到声音？** 检查 Windows 设置 → 隐私和安全性 → 麦克风，打开“麦克风访问权限”和“让桌面应用访问你的麦克风”。
+**无法录音或识别不到你的声音？** 检查 Windows 设置 → 隐私和安全性 → 麦克风，打开“麦克风访问权限”和“让桌面应用访问你的麦克风”。朗读无声则先检查 `/health`、系统音量和音频输出设备。
+
+要单独检查本地合成和识别是否正常（不调用 Claude、不录制真实麦克风）：
+
+```powershell
+npm run voice:check
+```
+
+该命令会用 Taffy 合成一句中文，再交给 SenseVoice 识别并与原文比对；首次会下载识别模型，之后可离线检查。
+
+`voice:check` 默认检查 `127.0.0.1:9880` 和默认识别模型目录，不读取桌宠配置。自定义端口时设置 `TAFFY_TTS_URL`；自定义识别目录时传 `--model-dir`，详见部署手册。
 
 ## 素材说明
 
@@ -178,6 +229,7 @@ src/agent.ts     Claude Agent SDK 封装：流式输出、工具状态、会话�
 src/pet.ts       Codex 宠物包加载与动画定义（8×9 图集，每格 192×208）
 src/tts/         可插拔语音朗读（edge / http / module）
 src/stt/         可插拔语音识别（sensevoice / http / module）和模型下载
+scripts/         本地模型安装、服务启动及合成/识别检查
 tts-plugins/     自定义朗读模块模板
 stt-plugins/     自定义识别模块模板
 src/preload.cjs  安全桥接
@@ -185,4 +237,4 @@ renderer/        画布动画、气泡、输入框、录音（pcm-worklet.js）
 prompts/taffy.md 人设提示词
 ```
 
-`npm run typecheck` 做类型检查。
+`npm run typecheck` 做类型检查，`npm test` 运行自动检查，`npm run voice:check` 运行真实本地语音检查。

@@ -1,0 +1,55 @@
+# Agent handoff
+
+## Start here
+
+- The supported deployment target is Windows 10/11 x64.
+- Read `README.md` and `docs/LOCAL_DEPLOYMENT.md` before installing or starting services.
+- Use the checked-in scripts. Do not recreate the model server from the upstream Gradio/Flask entry points.
+- No machine-specific paths, Python packages, model weights or credentials belong in Git.
+
+## Architecture
+
+- `renderer/renderer.js` captures microphone audio and manages recording, playback and cancellation.
+- `src/stt/` runs SenseVoice Small locally through `sherpa-onnx-node` on CPU.
+- `src/agent.ts` uses the online Claude Agent SDK; speech alone does not require Claude login.
+- `src/tts/` sends text to the local Taffy HTTP service.
+- `scripts/taffy-local-server.py` loads the pinned upstream Taffy generator and BERT once, using CUDA or CPU.
+- Default service: `http://127.0.0.1:9880`, health at `/health`, PCM16 WAV at `POST /tts`.
+
+## Deployment sequence
+
+1. Inspect `git status`, Node version and Python 3.11 availability. Keep unrelated local changes.
+2. `npm ci`.
+3. Exit this project's running desktop pet before running setup, because setup updates its voice configuration.
+4. `npm run tts:setup` (GPU build), or `npm.cmd run tts:setup -- -CpuOnly`.
+5. `npm.cmd run tts:start -- -Background`.
+6. Check `/health` for `service: agent-taffy-tts`, `ready: true` and `sample_rate: 44100`.
+7. `npm run voice:check` downloads SenseVoice if needed and checks actual local synthesis and recognition.
+8. Configure the pet assets and Claude login, then `npm run start:local`.
+
+Run one step at a time and check its exit status. In PowerShell, a failed native command does not automatically stop subsequent commands. When passing flags after `--`, use `npm.cmd` instead of `npm.ps1`.
+
+The default start command does not remember custom `-DataDir` or `-Port`. Use the explicit commands in the deployment guide for those installations. `-DataDir` changes the TTS installation only, not the app configuration or SenseVoice directory.
+
+## Data and service lifecycle
+
+- TTS runtime and weights: `%LOCALAPPDATA%\agent-taffy\tts`.
+- App configuration: `%APPDATA%\agent-taffy\config.json`.
+- SenseVoice model: `%APPDATA%\agent-taffy\models\sensevoice-zh-en-ja-ko-yue-2024-07-17`.
+- Setup backs up the existing configuration, selects local Taffy and SenseVoice, and preserves other settings.
+- Do not install inference dependencies into the user's global Python environment.
+- Reuse a healthy matching service. Never stop an unrelated process merely because it owns the configured port.
+- Before stopping a background service, verify its actual listening PID and command line as described in the guide. `server.pid` may identify the Python launcher and can become stale.
+- Exiting Electron leaves a separately started background Python service running.
+
+## Validation and changes
+
+- `npm run typecheck`: TypeScript checks.
+- `npm test`: offline unit and recording lifecycle regression tests.
+- `npm run voice:check`: real model check, no Claude request or real microphone recording.
+- Keep local Taffy `fallback: false` unless the user selects another behavior; failure should not silently change the configured voice.
+- Preserve cancellation across microphone permission requests, AudioWorklet startup, transcription, new conversations and typed input.
+- Keep microphone permission scoped to audio in the pet window.
+- Model downloads use pinned revisions and hashes. Preserve their verification and keep model/Python files out of commits.
+- After code changes, restart the relevant process; existing Electron/Python processes do not reload source automatically.
+- Push to the user-specified branch without force pushes, and verify the remote commit after a successful push.
