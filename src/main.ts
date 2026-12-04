@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
+import { DEFAULT_STT_COMMON } from "./stt/config.js";
+import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -18,6 +20,7 @@ let tray: Tray | null = null;
 let cfg: AppConfig;
 let agent: TaffyAgent;
 let tts: TtsProvider;
+let stt: SttProvider;
 
 function send(channel: string, ...args: unknown[]) {
   win?.webContents.send(channel, ...args);
@@ -42,6 +45,8 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      // 快捷键触发的录音和朗读都没有页面内的点击，需要允许无手势播放/录音
+      autoplayPolicy: "no-user-gesture-required",
     },
   });
   win.setAlwaysOnTop(true, "floating");
@@ -63,21 +68,24 @@ function createTray(sheetDataUrl: string | null) {
   }
   tray = new Tray(icon);
   tray.setToolTip("塔菲");
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: "显示 / 隐藏", click: () => (win?.isVisible() ? win.hide() : win?.show()) },
-      { label: "和塔菲说话 (Alt+T)", click: () => send("open-input") },
-      { label: "开始新对话", click: () => newConversation() },
-      { type: "separator" },
-      { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
-      { label: "重新加载语音设置", click: () => reloadTts() },
-      { type: "separator" },
-      { label: "打开配置文件", click: () => shell.openPath(configPath()) },
-      { label: "打开工作目录", click: () => shell.openPath(cfg.workDir) },
-      { type: "separator" },
-      { label: "退出", click: () => app.quit() },
-    ]),
-  );
+  tray.setContextMenu(buildTrayMenu());
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: "显示 / 隐藏", click: () => (win?.isVisible() ? win.hide() : win?.show()) },
+    { label: "和塔菲说话 (Alt+T)", click: () => send("open-input") },
+    { label: `语音输入 (${voiceHotkey()})`, click: () => send("voice:toggle"), enabled: cfg.stt.provider !== "none" },
+    { label: "开始新对话", click: () => newConversation() },
+    { type: "separator" },
+    { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
+    { label: "重新加载语音设置", click: () => reloadVoice() },
+    { type: "separator" },
+    { label: "打开配置文件", click: () => shell.openPath(configPath()) },
+    { label: "打开工作目录", click: () => shell.openPath(cfg.workDir) },
+    { type: "separator" },
+    { label: "退出", click: () => app.quit() },
+  ]);
 }
 
 function newConversation() {
@@ -108,10 +116,53 @@ function setupTts() {
   });
 }
 
-function reloadTts() {
-  cfg.tts = loadConfig().tts;
+// ---------------- 语音输入 ----------------
+
+const voiceHotkey = () => cfg.stt.hotkey || DEFAULT_STT_COMMON.hotkey;
+
+function voiceConfig() {
+  return {
+    autoSend: cfg.stt.autoSend ?? DEFAULT_STT_COMMON.autoSend,
+    silenceMs: cfg.stt.silenceMs ?? DEFAULT_STT_COMMON.silenceMs,
+    maxSeconds: cfg.stt.maxSeconds ?? DEFAULT_STT_COMMON.maxSeconds,
+    hotkey: voiceHotkey(),
+    enabled: cfg.stt.provider !== "none",
+  };
+}
+
+function setupStt() {
+  stt = createStt(cfg.stt, {
+    baseDir: ROOT,
+    dataDir: app.getPath("userData"),
+    onStatus: (m) => send("bubble:note", m),
+  });
+}
+
+let registeredVoiceKey: string | null = null;
+function registerVoiceHotkey() {
+  if (registeredVoiceKey) globalShortcut.unregister(registeredVoiceKey);
+  registeredVoiceKey = null;
+  if (cfg.stt.provider === "none") return;
+  const key = voiceHotkey();
+  try {
+    if (globalShortcut.register(key, () => send("voice:toggle"))) registeredVoiceKey = key;
+    else send("bubble:note", `语音输入快捷键 ${key} 被别的程序占用了，可以在配置里改 stt.hotkey`);
+  } catch (e) {
+    send("bubble:note", `语音输入快捷键 ${key} 无效：${errMsg(e)}`);
+  }
+}
+
+/** 重新读取配置里的语音输出和语音输入设置（含插件代码），不用重启 */
+function reloadVoice() {
+  const fresh = loadConfig();
+  cfg.tts = fresh.tts;
+  cfg.stt = fresh.stt;
   setupTts();
-  send("bubble:note", `语音设置已重新加载（${cfg.tts.provider}）`);
+  setupStt();
+  registerVoiceHotkey();
+  tray?.setContextMenu(buildTrayMenu());
+  send("voice:config", voiceConfig());
+  send("bubble:note", `语音设置已重新加载（朗读：${cfg.tts.provider}，语音输入：${cfg.stt.provider}）`);
   void speak("语音设置已经更新啦，听听看～", true);
 }
 
@@ -138,7 +189,24 @@ function registerIpc() {
       cell: { w: CELL_W, h: CELL_H },
       scale: cfg.scale,
       configPath: configPath(),
+      voice: voiceConfig(),
     };
+  });
+
+  // 语音输入：渲染进程录好 16kHz 单声道 PCM，这里转成文字
+  ipcMain.handle("voice:transcribe", async (_e, buf: unknown, sampleRate: unknown) => {
+    if (!(buf instanceof ArrayBuffer) || typeof sampleRate !== "number" || sampleRate < 8000 || sampleRate > 48000) {
+      return { error: "录音数据格式不对" };
+    }
+    const samples = new Float32Array(buf);
+    if (samples.length > sampleRate * 120) return { error: "录音太长了" };
+    try {
+      const text = await stt.transcribe({ samples, sampleRate, wav: encodeWav(samples, sampleRate) });
+      return { text };
+    } catch (e) {
+      console.warn("[stt]", e);
+      return { error: errMsg(e) };
+    }
   });
 
   ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
@@ -203,6 +271,14 @@ app.whenReady().then(() => {
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
   agent = new TaffyAgent(cfg, persona);
   setupTts();
+  setupStt();
+
+  // 只放行麦克风（语音输入用），其他权限一律拒绝
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    const types = (details as { mediaTypes?: string[] }).mediaTypes ?? [];
+    callback(permission === "media" && types.length > 0 && types.every((t) => t === "audio"));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => permission === "media");
 
   registerIpc();
   createWindow();
@@ -213,6 +289,10 @@ app.whenReady().then(() => {
     win?.show();
     send("open-input");
   });
+  win?.webContents.once("did-finish-load", () => registerVoiceHotkey());
+
+  // 之前下载过识别模型的话，后台提前加载，第一次说话更快
+  setTimeout(() => stt.warmup?.().catch((e) => console.warn("[stt] 预加载失败", e)), 5000);
 });
 
 app.on("will-quit", () => globalShortcut.unregisterAll());

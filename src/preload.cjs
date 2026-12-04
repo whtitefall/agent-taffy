@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld("taffy", {
   onError: on("agent:error"),
   onBubble: on("bubble:set"),
   onNote: on("bubble:note"),
+  // 语音输入
+  transcribe: (buf, sampleRate) => ipcRenderer.invoke("voice:transcribe", buf, sampleRate),
+  onVoiceToggle: on("voice:toggle"),
+  onVoiceConfig: on("voice:config"),
   onOpenInput: on("open-input"),
   onAudio: on("tts:play"),
 });

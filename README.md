@@ -1,6 +1,6 @@
 # agent-taffy 塔菲桌宠助手
 
-一个住在桌面上的个人助手：透明置顶的小窗口里站着塔菲，点她就能聊天，背后是 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript)（默认 Claude Opus 5.5），能查资料、读写文件、跑命令，回复会用语音读出来。
+一个住在桌面上的个人助手：透明置顶的小窗口里站着塔菲，点她打字或者按快捷键直接说话就能聊天，背后是 [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/typescript)（默认 Claude Opus 5.5），能查资料、读写文件、跑命令，回复会用语音读出来。
 
 形象直接使用 Codex 宠物包格式，所以 [codex-pets.net](https://codex-pets.net/) 上的宠物（包括 Ace Taffy）都能直接用。
 
@@ -46,10 +46,11 @@ npm start
 | 操作 | 效果 |
 | --- | --- |
 | 单击塔菲 / `Alt+T` | 打开或收起输入框 |
+| `Alt+V` / 输入框旁的 🎤 | 语音输入：说完停一下自动发送，再按一次提前结束，`Esc` 取消 |
 | 拖动塔菲 | 带着她走，会播左右跑的动画 |
 | 双击塔菲 | 挥手 |
 | 输入 `/new` | 开始新对话（默认会记住上次的对话） |
-| 托盘图标右键 | 显示/隐藏、新对话、试听语音、重新加载语音设置、打开配置、打开工作目录、退出 |
+| 托盘图标右键 | 显示/隐藏、语音输入、新对话、试听语音、重新加载语音设置、打开配置、打开工作目录、退出 |
 
 塔菲的动作会跟着助手状态变化：思考时“等待”，调用工具时“干活中”，写回复时“审阅”，完成后“跳”，出错时“失败”。
 
@@ -67,7 +68,8 @@ npm start
   "petDir": "",
   "scale": 0.75,
   "workDir": "",
-  "tts": { "provider": "edge", "voice": "zh-CN-XiaoyiNeural", "rate": "+5%", "pitch": "+15%" }
+  "tts": { "provider": "edge", "voice": "zh-CN-XiaoyiNeural", "rate": "+5%", "pitch": "+15%" },
+  "stt": { "provider": "sensevoice", "language": "auto", "autoSend": true, "hotkey": "Alt+V", "silenceMs": 1200, "maxSeconds": 30 }
 }
 ```
 
@@ -77,7 +79,7 @@ npm start
 
 改完配置重启程序生效。
 
-## 语音
+## 语音朗读
 
 默认用微软 Edge 的通用中文女声“晓伊”，不需要密钥。想换别的 Edge 音色，改 `voice` 就行（比如 `zh-CN-XiaoxiaoNeural`），`rate` 和 `pitch` 调语速和音调。
 
@@ -124,6 +126,46 @@ npm start
 
 **关于塔菲本人的声音**：本项目不包含、也不会提供永雏塔菲本人的声音克隆。未经本人同意训练或使用真人的声音克隆有法律和伦理问题，接入点请只接你有合法使用权的声音。
 
+## 语音输入
+
+按 `Alt+V`（或点输入框旁的 🎤）开始说话，说完停顿一下会自动结束、识别成文字发给塔菲。气泡顶上会显示识别出来的话。
+
+**默认是本地离线识别**：用 [SenseVoice Small](https://github.com/FunAudioLLM/SenseVoice)（通过 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 运行），中文效果好，也能听懂英语、日语、韩语和粤语，中英混说也行，会自动加标点。
+
+- 第一次用语音输入时会从 Hugging Face 下载模型（约 240MB，下载时气泡里显示进度），之后完全离线，录音不会上传到任何地方。
+- 模型放在 `%APPDATA%\agent-taffy\models\` 下，不在仓库里。模型遵循 [FunASR 模型许可](https://github.com/modelscope/FunASR?tab=readme-ov-file#license)。
+- 下载不了的话，可以手动下载 `model.int8.onnx` 和 `tokens.txt`（[模型页面](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17)），放进一个文件夹，在配置里用 `modelDir` 指过去；或者用 `downloadBaseUrl` 换成镜像地址。
+
+配置项（`stt`）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `provider` | `sensevoice` | `sensevoice` / `http` / `module` / `none`（关闭） |
+| `language` | `auto` | 仅 sensevoice：`auto`、`zh`、`en`、`ja`、`ko`、`yue` |
+| `autoSend` | `true` | 识别完直接发送；`false` 则填进输入框，改完按回车 |
+| `hotkey` | `Alt+V` | 全局快捷键 |
+| `silenceMs` | `1200` | 停顿多久算说完（毫秒） |
+| `maxSeconds` | `30` | 一次最长录音秒数 |
+
+**换成别的识别模型**：和语音朗读一样，预留了两个通用接入点。
+
+- `"provider": "http"`：把录音（16kHz 单声道 WAV）POST 给你的识别服务。默认请求体就是 WAV；设 `"format": "multipart"` 则用表单上传（文件字段名 `fileField` 默认 `file`，其他字段写在 `fields` 里），兼容常见的 `/v1/audio/transcriptions` 风格接口。返回纯文本，或 JSON（文字所在字段用 `textField` 指定，默认 `text`）。
+
+  ```json
+  "stt": {
+    "provider": "http",
+    "url": "http://127.0.0.1:8000/v1/audio/transcriptions",
+    "format": "multipart",
+    "fields": { "language": "zh" }
+  }
+  ```
+
+- `"provider": "module"`：复制 [`stt-plugins/example.mjs`](stt-plugins/example.mjs)，在 `transcribe({ samples, sampleRate, wav })` 里调用你的模型，返回文字。
+
+改完配置在托盘点“重新加载语音设置”即可，不用重启。
+
+**听不到声音？** 检查 Windows 设置 → 隐私和安全性 → 麦克风，打开“麦克风访问权限”和“让桌面应用访问你的麦克风”。
+
 ## 素材说明
 
 宠物图集来自 codex-pets.net 上用户上传的 Ace Taffy 宠物包，角色形象属于原作者和主播本人。仅供个人使用，`pets/` 目录已在 `.gitignore` 中排除，请不要把素材提交到公开仓库或再分发。
@@ -134,10 +176,12 @@ npm start
 src/main.ts      Electron 主进程：透明窗口、托盘、拖动、权限弹窗、IPC
 src/agent.ts     Claude Agent SDK 封装：流式输出、工具状态、会话续接、权限回调
 src/pet.ts       Codex 宠物包加载与动画定义（8×9 图集，每格 192×208）
-src/tts/         可插拔语音合成（edge / http / module）
-tts-plugins/     自定义语音模块模板
+src/tts/         可插拔语音朗读（edge / http / module）
+src/stt/         可插拔语音识别（sensevoice / http / module）和模型下载
+tts-plugins/     自定义朗读模块模板
+stt-plugins/     自定义识别模块模板
 src/preload.cjs  安全桥接
-renderer/        画布动画、气泡、输入框
+renderer/        画布动画、气泡、输入框、录音（pcm-worklet.js）
 prompts/taffy.md 人设提示词
 ```
 

@@ -144,7 +144,7 @@ function showBubble() {
 function autoHide(ms = 25000) {
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
-    if (busy || !inputRow.classList.contains("hidden") || bubble.matches(":hover")) return autoHide(5000);
+    if (busy || rec || transcribing || !inputRow.classList.contains("hidden") || bubble.matches(":hover")) return autoHide(5000);
     bubble.classList.add("hidden");
   }, ms);
 }
@@ -170,20 +170,26 @@ function toggleInput() {
   inputRow.classList.contains("hidden") ? openInput() : closeInput();
 }
 
-inputRow.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const text = input.value.trim();
-  if (!text || busy) return;
-  input.value = "";
+/** 打字和语音都走这里发给塔菲 */
+function sendText(text, { voice = false } = {}) {
+  if (!text || busy) return false;
   if (text === "/new" || text === "/新对话") {
     api.newConversation();
-    return;
+    return true;
   }
   busy = true;
   stopBtn.classList.remove("hidden");
   setBubbleText("");
   toolLine.classList.add("hidden");
+  setHeard(voice ? "🎤 " + text : "");
   api.send(text);
+  return true;
+}
+
+inputRow.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = input.value.trim();
+  if (text && sendText(text)) input.value = "";
 });
 input.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeInput();
@@ -220,6 +226,7 @@ api.onError((msg) => {
   setState("failed", { thenState: "idle" });
 });
 api.onBubble((t) => {
+  setHeard("");
   setBubbleText(t);
   autoHide();
 });
@@ -227,7 +234,8 @@ api.onOpenInput(() => openInput());
 
 // 小字提示（语音出错、设置重新加载等），不覆盖气泡里的回复
 let noteTimer = null;
-api.onNote((t) => {
+api.onNote((t) => showNote(t));
+function showNote(t) {
   toolLine.textContent = "⚠ " + t;
   toolLine.classList.add("note");
   toolLine.classList.remove("hidden");
@@ -237,7 +245,7 @@ api.onNote((t) => {
   noteTimer = setTimeout(() => {
     if (!busy) toolLine.classList.add("hidden");
   }, 10000);
-});
+}
 
 // ---------- 语音 ----------
 let currentAudio = null;
@@ -252,10 +260,201 @@ api.onAudio(({ b64, mime }) => {
   currentAudio.play().catch(() => {});
 });
 
+
+// ---------- 语音输入 ----------
+// 录 16kHz 单声道 PCM，说完停顿一会儿自动结束，交给主进程识别成文字
+const heard = document.getElementById("heard");
+const meter = document.getElementById("meter");
+const meterFill = document.getElementById("meter-fill");
+const micBtn = document.getElementById("mic");
+
+let voiceCfg = { autoSend: true, silenceMs: 1200, maxSeconds: 30, hotkey: "Alt+V", enabled: true };
+let rec = null; // 正在进行的录音
+let transcribing = false;
+
+function setHeard(text) {
+  heard.textContent = text || "";
+  heard.classList.toggle("hidden", !text);
+}
+
+function applyVoiceConfig(c) {
+  voiceCfg = { ...voiceCfg, ...(c || {}) };
+  micBtn.title = `语音输入 (${voiceCfg.hotkey})`;
+  micBtn.classList.toggle("hidden", !voiceCfg.enabled);
+}
+
+function toggleListening() {
+  if (rec) stopListening(true);
+  else startListening();
+}
+
+async function startListening() {
+  if (rec || transcribing) return;
+  if (!voiceCfg.enabled) return showNote("语音输入已关闭（配置里 stt.provider 为 none）");
+  if (busy) return showNote("塔菲还在忙上一件事，等她说完再叫她吧");
+  if (currentAudio) currentAudio.pause(); // 别把塔菲自己的声音录进去
+
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (e) {
+    const name = e && e.name;
+    if (name === "NotFoundError") return showNote("没找到麦克风，插上再试试");
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      return showNote("麦克风被拒绝了：在 Windows 设置 → 隐私和安全性 → 麦克风里，打开“让桌面应用访问你的麦克风”");
+    }
+    return showNote("打不开麦克风：" + ((e && e.message) || e));
+  }
+
+  const ctx = new AudioContext({ sampleRate: 16000 });
+  if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+  const src = ctx.createMediaStreamSource(stream);
+  const mute = ctx.createGain();
+  mute.gain.value = 0; // 处理节点要接到输出才会运行，但不能把麦克风放出来
+  mute.connect(ctx.destination);
+
+  const r = {
+    stream,
+    ctx,
+    src,
+    mute,
+    node: null,
+    chunks: [],
+    sampleRate: ctx.sampleRate,
+    startedAt: performance.now(),
+    floor: [],
+    voiced: 0,
+    speech: false,
+    lastVoice: 0,
+    stopping: false,
+    flushed: null,
+  };
+  const onChunk = (c) => {
+    r.chunks.push(c);
+    if (!r.stopping) vad(r, c);
+  };
+  try {
+    await ctx.audioWorklet.addModule("pcm-worklet.js");
+    r.node = new AudioWorkletNode(ctx, "pcm-capture");
+    r.node.port.onmessage = (e) => {
+      if (e.data === "flushed") r.flushed && r.flushed();
+      else onChunk(e.data);
+    };
+  } catch {
+    // 个别环境不支持 AudioWorklet，退回老接口
+    r.node = ctx.createScriptProcessor(2048, 1, 1);
+    r.node.onaudioprocess = (ev) => onChunk(new Float32Array(ev.inputBuffer.getChannelData(0)));
+  }
+  src.connect(r.node);
+  r.node.connect(mute);
+  rec = r;
+
+  micBtn.classList.add("recording");
+  meterFill.style.width = "0%";
+  meter.classList.remove("hidden");
+  setHeard(`🎤 在听…说完停一下就好（再按 ${voiceCfg.hotkey} 结束）`);
+  showBubble();
+  setState("waiting");
+}
+
+function vad(r, c) {
+  let sum = 0;
+  for (let i = 0; i < c.length; i++) sum += c[i] * c[i];
+  const rms = Math.sqrt(sum / c.length);
+  const t = performance.now() - r.startedAt;
+  if (t < 400) r.floor.push(rms);
+  const floor = r.floor.length ? Math.min(...r.floor) : 0;
+  const threshold = Math.min(0.05, Math.max(0.012, floor * 3));
+  meterFill.style.width = Math.min(100, Math.round((rms / 0.12) * 100)) + "%";
+
+  if (rms > threshold) {
+    r.voiced++;
+    if (r.voiced >= 2) r.speech = true;
+    r.lastVoice = t;
+  } else {
+    r.voiced = 0;
+  }
+
+  if (r.speech && t - r.lastVoice > voiceCfg.silenceMs) stopListening(true);
+  else if (!r.speech && t > 8000) stopListening(false, "没听到声音，再试一次吧");
+  else if (t > voiceCfg.maxSeconds * 1000) stopListening(true);
+}
+
+async function stopListening(transcribe = true, message) {
+  const r = rec;
+  if (!r || r.stopping) return;
+  r.stopping = true;
+  if (r.node.port) {
+    await new Promise((ok) => {
+      r.flushed = ok;
+      r.node.port.postMessage("flush");
+      setTimeout(ok, 300);
+    });
+  }
+  r.stream.getTracks().forEach((t) => t.stop());
+  try {
+    r.src.disconnect();
+    r.node.disconnect();
+  } catch {}
+  r.ctx.close().catch(() => {});
+  rec = null;
+  micBtn.classList.remove("recording");
+  meter.classList.add("hidden");
+
+  const done = (note, state = "idle") => {
+    setHeard("");
+    if (note) showNote(note);
+    setState(state, { thenState: "idle" });
+  };
+  if (!transcribe) return done(message);
+
+  const total = r.chunks.reduce((n, c) => n + c.length, 0);
+  if (total < r.sampleRate * 0.3) return done("太短了，没听清");
+  const samples = new Float32Array(total);
+  let off = 0;
+  for (const c of r.chunks) {
+    samples.set(c, off);
+    off += c.length;
+  }
+
+  transcribing = true;
+  setHeard("🎤 识别中…");
+  let res;
+  try {
+    res = await api.transcribe(samples.buffer, r.sampleRate);
+  } catch (e) {
+    res = { error: (e && e.message) || String(e) };
+  }
+  transcribing = false;
+
+  if (res.error) return done("语音识别出错：" + res.error, "failed");
+  const text = (res.text || "").trim();
+  if (!text) return done("没听清，再说一次吧");
+  if (voiceCfg.autoSend && sendText(text, { voice: true })) return;
+  // 不自动发送：填进输入框，改完按回车
+  setHeard("");
+  setState("idle");
+  openInput();
+  input.value = text;
+}
+
+micBtn.addEventListener("click", () => toggleListening());
+api.onVoiceToggle(() => {
+  showBubble();
+  toggleListening();
+});
+api.onVoiceConfig((c) => applyVoiceConfig(c));
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && rec) stopListening(false, "好，不听了");
+});
+
 // ---------- 启动 ----------
 (async () => {
   const info = await api.getPet();
   anims = info.animations;
+  applyVoiceConfig(info.voice);
   cell = info.cell;
   canvas.width = Math.round(cell.w * info.scale);
   canvas.height = Math.round(cell.h * info.scale);

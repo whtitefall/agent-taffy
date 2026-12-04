@@ -1,9 +1,10 @@
 import { app } from "electron";
 import fs from "node:fs";
 import path from "node:path";
+import { DEFAULT_STT, resolveStt, type SttConfig } from "./stt/config.js";
 import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./tts/config.js";
 
-export type { TtsConfig };
+export type { SttConfig, TtsConfig };
 
 export interface AppConfig {
   /** Claude 模型 ID */
@@ -22,6 +23,8 @@ export interface AppConfig {
   /** 助手可以读写文件的工作目录 */
   workDir: string;
   tts: TtsConfig;
+  /** 语音输入（语音转文字） */
+  stt: SttConfig;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -34,6 +37,7 @@ const DEFAULTS: AppConfig = {
   scale: 0.75,
   workDir: "",
   tts: DEFAULT_EDGE_TTS,
+  stt: DEFAULT_STT,
 };
 
 export function configPath(): string {
@@ -50,7 +54,7 @@ export function loadConfig(): AppConfig {
     fs.mkdirSync(path.dirname(p), { recursive: true });
     fs.writeFileSync(p, JSON.stringify(DEFAULTS, null, 2), "utf8");
   }
-  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: resolveTts(user.tts) };
+  const cfg: AppConfig = { ...DEFAULTS, ...user, tts: resolveTts(user.tts), stt: resolveStt(user.stt) };
   if (!cfg.workDir) cfg.workDir = path.join(app.getPath("home"), "TaffyWorkspace");
   fs.mkdirSync(cfg.workDir, { recursive: true });
   return cfg;
