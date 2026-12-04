@@ -5,3 +5,8 @@ pets/*
 !pets/README.md
 config.json
 *.log
+# 密钥不要提交
+key.txt
+*.key
+.env
+.env.*
