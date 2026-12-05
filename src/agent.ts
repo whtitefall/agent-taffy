@@ -4,6 +4,8 @@ import type { MemoryStore } from "./memory.js";
 import { createMemoryServer, MEMORY_SERVER, MEMORY_TOOLS, memoryPrompt } from "./memory-tools.js";
 import type { PetState } from "./pet.js";
 import { classifyRisk, type Decision, type Risk } from "./safety.js";
+import { DesktopHelper } from "./desktop/helper.js";
+import { createDesktopServer, DESKTOP_READONLY_TOOLS, DESKTOP_SERVER } from "./desktop/server.js";
 
 export interface TurnHandlers {
   onState(state: PetState): void;
@@ -23,6 +25,8 @@ const AUTO_ALLOWED = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrit
 
 export class TaffyAgent {
   private abort: AbortController | null = null;
+  /** 看屏幕、动鼠标键盘的常驻辅助进程（只在 Windows 上，第一次用到时才启动） */
+  private desktop = process.platform === "win32" ? new DesktopHelper() : null;
 
   constructor(
     private cfg: AppConfig,
@@ -48,6 +52,10 @@ export class TaffyAgent {
     this.abort?.abort();
   }
 
+  dispose(): void {
+    this.desktop?.dispose();
+  }
+
   resetSession(): void {
     this.cfg.sessionId = undefined;
   }
@@ -61,6 +69,7 @@ export class TaffyAgent {
     h.onState("waiting");
     let full = "";
     let streamedThisMessage = false;
+    const desktopOn = Boolean(this.cfg.desktopControl && this.desktop);
 
     try {
       const mem = this.memoryOptions();
@@ -73,8 +82,13 @@ export class TaffyAgent {
           cwd: this.cfg.workDir,
           resume: this.cfg.sessionId,
           includePartialMessages: true,
-          allowedTools: [...AUTO_ALLOWED, ...mem.tools],
-          mcpServers: mem.servers,
+          allowedTools: [...AUTO_ALLOWED, ...mem.tools, ...(desktopOn ? DESKTOP_READONLY_TOOLS : [])],
+          mcpServers: {
+            ...mem.servers,
+            ...(desktopOn && this.desktop
+              ? { [DESKTOP_SERVER]: createDesktopServer(this.desktop, { onEmergencyStop: () => this.cancel() }) }
+              : {}),
+          },
           permissionMode: "default",
           // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
           settingSources: [],

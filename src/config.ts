@@ -40,6 +40,8 @@ export interface AppConfig {
    * 关掉后不再读取也不再记新的（已有的记忆文件保留，可在托盘菜单“塔菲的记忆”里查看或清空）。
    */
   memory: boolean;
+  /** 允许塔菲截屏看桌面、操作鼠标和键盘（仅 Windows） */
+  desktopControl: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -56,6 +58,7 @@ const DEFAULTS: AppConfig = {
   trustMode: true,
   confirmRisky: true,
   memory: true,
+  desktopControl: true,
 };
 
 export function configPath(): string {

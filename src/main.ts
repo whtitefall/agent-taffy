@@ -168,6 +168,9 @@ function buildTrayMenu() {
         { label: "清空所有记忆…", enabled: memory.size > 0, click: () => void confirmClearMemory() },
       ],
     },
+    ...(process.platform === "win32"
+      ? [{ label: "让塔菲看屏幕、动鼠标键盘", type: "checkbox" as const, checked: cfg.desktopControl, click: (item: Electron.MenuItem) => setDesktopControl(item.checked) }]
+      : []),
     { type: "separator" },
     { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
     { label: "重新加载语音设置", click: () => reloadVoice() },
@@ -263,6 +266,18 @@ function memorySnapshot() {
   return { entries: memory.list(), enabled: cfg.memory !== false, file: memory.file };
 }
 
+/** 托盘/右键菜单里切换桌面控制，下一句话起生效 */
+function setDesktopControl(on: boolean) {
+  if (cfg.desktopControl === on) return;
+  cfg.desktopControl = on;
+  saveConfig(cfg);
+  refreshTrayMenu();
+  send(
+    "bubble:note",
+    on ? "本小姐现在能看屏幕、帮你点鼠标敲键盘啦。想让我停就把鼠标甩到屏幕左上角" : "好，不看你的屏幕、也不碰鼠标键盘了",
+  );
+}
+
 function newConversation() {
   conversationVersion++;
   stopSpeech();
@@ -283,8 +298,11 @@ function describeTool(name: string, input: Record<string, unknown>): string {
     return `${labels[memoryTool] ?? memoryTool}：${text || ref}`;
   }
   const pick = (k: string) => (typeof input[k] === "string" ? String(input[k]) : "");
-  const detail = pick("command") || pick("file_path") || pick("url") || pick("query") || pick("pattern");
-  return detail ? `${name}: ${detail.slice(0, 300)}` : name;
+  const pos = typeof input.x === "number" && typeof input.y === "number" ? `(${input.x}, ${input.y})` : "";
+  const detail =
+    pick("command") || pick("file_path") || pick("url") || pick("query") || pick("pattern") || pick("keys") || pick("text") || pos;
+  const label = name.replace(/^mcp__desktop__/, "桌面·");
+  return detail ? `${label}: ${detail.slice(0, 300)}` : label;
 }
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -640,6 +658,7 @@ app.whenReady().then(() => {
 app.on("will-quit", () => {
   stopSpeech();
   tts?.dispose?.();
+  agent?.dispose();
   globalShortcut.unregisterAll();
 });
 app.on("window-all-closed", () => app.quit());
