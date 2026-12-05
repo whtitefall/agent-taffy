@@ -16,6 +16,7 @@
     "voice:v23:check": "npm run build && node scripts/check-voice.mjs --url http://127.0.0.1:9881/tts",
     "voice:check": "npm run build && node scripts/check-voice.mjs",
     "voice:handsfree:check": "npm run build && node scripts/check-hands-free.mjs",
+    "voice:wake:check": "npm run build && node scripts/check-wake.mjs",
     "typecheck": "tsc -p . --noEmit",
     "test": "npm run build && node --test",
     "icon": "node packaging/make-icon.mjs",

@@ -11,6 +11,7 @@
 
 - `renderer/renderer.js` captures microphone audio and manages recording, playback and cancellation.
 - `src/stt/` runs SenseVoice Small locally through `sherpa-onnx-node` on CPU.
+- `src/stt/wake.ts` detects the default Chinese wake word acoustically on CPU; `wake-input.ts` transcribes only the command after a hit. Custom words retain text matching.
 - `src/agent.ts` uses the online Claude Agent SDK; speech alone does not require Claude login.
 - `src/tts/` sends text to the local Taffy HTTP service.
 - `scripts/taffy-local-server.py` loads the pinned upstream Taffy generator and BERT once, using CUDA or CPU.
@@ -48,6 +49,7 @@ The default start command does not remember custom `-DataDir` or `-Port`. Use th
 - `npm test`: offline unit and recording lifecycle regression tests.
 - `npm run voice:check`: real model check, no Claude request or real microphone recording.
 - `npm run voice:handsfree:check`: real local Taffy/SenseVoice with the renderer's hands-free routing and playback guards; no microphone, Claude request or configuration changes.
+- `npm.cmd run voice:wake:check -- --file <PCM16-mono.wav>`: replay actual microphone audio through VAD, acoustic keyword spotting and renderer routing. Use `--expect ignore` for negative samples; synthetic names can be mispronounced and are not a substitute for the user's voice.
 - `npm run dist` builds the Windows installer; `npm run verify:package` checks the packaged runtime and its native dependencies. The installer starts the pet only; Python TTS remains a separately deployed service.
 - Keep local Taffy `fallback: false` unless the user selects another behavior; failure should not silently change the configured voice.
 - Preserve cancellation across microphone permission requests, AudioWorklet startup, transcription, new conversations and typed input.

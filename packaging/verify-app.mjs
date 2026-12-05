@@ -7,7 +7,7 @@ import path from "node:path";
 
 const executable = path.resolve(process.argv[2] || "release/win-unpacked/agent-taffy.exe");
 const appRoot = path.join(path.dirname(executable), "resources", "app");
-for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "src/preload.cjs",
+for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "dist/stt/wake.js", "dist/stt/wake-input.js", "src/preload.cjs",
   "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js", "prompts/taffy.md"]) {
   assert.ok(fs.existsSync(path.join(appRoot, name)), `Missing packaged resource: ${name}`);
 }
@@ -27,6 +27,9 @@ const probe = String.raw`
   const packagedRequire = createRequire(path.join(root, 'package.json'));
   const sherpa = packagedRequire('sherpa-onnx-node');
   assert.equal(typeof sherpa.OfflineRecognizer.createAsync, 'function');
+  assert.equal(typeof sherpa.KeywordSpotter, 'function');
+  const wake = await import(pathToFileURL(path.join(root, 'dist/stt/wake.js')).href);
+  assert.equal(typeof wake.createWakeDetector, 'function');
   const sdk = await import(pathToFileURL(packagedRequire.resolve('@anthropic-ai/claude-agent-sdk')).href);
   assert.equal(typeof sdk.query, 'function');
   const claude = packagedRequire.resolve('@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe');

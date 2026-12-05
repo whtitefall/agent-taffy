@@ -7,6 +7,8 @@ import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js"
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
 import { DEFAULT_STT_COMMON, LISTEN_MODES, type ListenMode } from "./stt/config.js";
 import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
+import { createWakeDetector } from "./stt/wake.js";
+import { transcribeWithWake } from "./stt/wake-input.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +23,7 @@ let cfg: AppConfig;
 let agent: TaffyAgent;
 let tts: TtsProvider;
 let stt: SttProvider;
+let wakeDetector: ReturnType<typeof createWakeDetector>;
 let speech: AbortController | null = null;
 let conversationVersion = 0;
 
@@ -237,6 +240,7 @@ function setListenMode(mode: ListenMode) {
     always: "免按键说话已打开：本小姐会回应听到的每一句话",
   };
   send("bubble:note", notes[mode]);
+  prepareWake();
 }
 
 function setupStt() {
@@ -245,6 +249,15 @@ function setupStt() {
     dataDir: app.getPath("userData"),
     onStatus: (m) => send("bubble:note", m),
   });
+  wakeDetector ??= createWakeDetector({
+    dataDir: app.getPath("userData"),
+    onStatus: (m) => send("bubble:note", m),
+  });
+}
+
+function prepareWake() {
+  if (listenMode() !== "wake" || !wakeWords().includes("塔菲")) return;
+  void wakeDetector.warmup().catch((e) => send("bubble:note", `声音唤醒模型加载失败：${errMsg(e)}`));
 }
 
 let registeredVoiceKey: string | null = null;
@@ -271,6 +284,7 @@ function reloadVoice() {
   registerVoiceHotkey();
   tray?.setContextMenu(buildTrayMenu());
   send("voice:config", voiceConfig());
+  prepareWake();
   send("bubble:note", `语音设置已重新加载（朗读：${cfg.tts.provider}，语音输入：${cfg.stt.provider}）`);
   void speak("语音设置已经更新啦，听听看～", true);
 }
@@ -325,7 +339,8 @@ function registerIpc() {
   });
 
   // 语音输入：渲染进程录好 16kHz 单声道 PCM，这里转成文字
-  ipcMain.handle("voice:transcribe", async (_e, buf: unknown, sampleRate: unknown) => {
+  ipcMain.handle("voice:transcribe", async (e, buf: unknown, sampleRate: unknown, options: unknown) => {
+    if (e.sender !== win?.webContents) return { error: "无效的语音窗口" };
     if (!(buf instanceof ArrayBuffer) || !buf.byteLength || buf.byteLength % 4 !== 0 ||
         typeof sampleRate !== "number" || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 48000) {
       return { error: "录音数据格式不对" };
@@ -334,8 +349,12 @@ function registerIpc() {
     if (samples.length > sampleRate * 120) return { error: "录音太长了" };
     if (samples.some((sample) => !Number.isFinite(sample))) return { error: "录音包含无效采样值" };
     try {
-      const text = await stt.transcribe({ samples, sampleRate, wav: encodeWav(samples, sampleRate) });
-      return { text };
+      const detectWake = !!options && typeof options === "object" &&
+        (options as { detectWake?: unknown }).detectWake === true &&
+        listenMode() === "wake" && wakeWords().includes("塔菲");
+      return await transcribeWithWake(
+        { samples, sampleRate, wav: encodeWav(samples, sampleRate) }, stt, detectWake ? wakeDetector : undefined,
+      );
     } catch (e) {
       console.warn("[stt]", e);
       return { error: errMsg(e) };
@@ -463,7 +482,10 @@ app.whenReady().then(() => {
     win?.show();
     send("open-input");
   });
-  win?.webContents.once("did-finish-load", () => registerVoiceHotkey());
+  win?.webContents.once("did-finish-load", () => {
+    registerVoiceHotkey();
+    prepareWake();
+  });
 
   // 之前下载过识别模型的话，后台提前加载，第一次说话更快
   setTimeout(() => stt.warmup?.().catch((e) => console.warn("[stt] 预加载失败", e)), 5000);

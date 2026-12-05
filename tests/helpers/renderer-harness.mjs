@@ -102,9 +102,9 @@ export function createRenderer(options = {}) {
     showMenu: () => { calls.menu++; },
     showPet: () => { calls.showPet++; },
     setTrayIcon: (images) => calls.tray.push(images),
-    transcribe: (buffer, rate) => {
-      calls.transcribe.push({ samples: new Float32Array(buffer), rate });
-      return options.transcribe?.(calls.transcribe.length) ?? Promise.resolve({ text: "你好" });
+    transcribe: (buffer, rate, request) => {
+      calls.transcribe.push({ samples: new Float32Array(buffer), rate, request });
+      return options.transcribe?.(calls.transcribe.length, request) ?? Promise.resolve({ text: "你好" });
     },
   }, {
     get(target, name) {

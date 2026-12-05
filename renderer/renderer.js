@@ -811,7 +811,9 @@ function hearChunk(l, samples) {
     l.segment = null;
     l.voiced = 0;
     updateEar();
-    if (seg.speechMs >= HANDS_FREE.minSpeechMs) void transcribeHeard(l, seg);
+    // 单独喊两个字可能只有 200ms；wake 模式交给声学唤醒模型进一步判断。
+    const minSpeechMs = voiceCfg.listenMode === "wake" ? 200 : HANDS_FREE.minSpeechMs;
+    if (seg.speechMs >= minSpeechMs) void transcribeHeard(l, seg);
   }
 }
 
@@ -828,7 +830,8 @@ async function transcribeHeard(l, seg) {
   l.transcribing = true;
   let res;
   try {
-    res = await api.transcribe(samples.buffer, l.sampleRate);
+    res = await api.transcribe(samples.buffer, l.sampleRate,
+      voiceCfg.listenMode === "wake" ? { detectWake: true } : undefined);
   } catch (e) {
     res = { error: (e && e.message) || String(e) };
   }
@@ -842,13 +845,20 @@ async function transcribeHeard(l, seg) {
     }
     return;
   }
-  handleHeard((res.text || "").trim(), seg.startedAt);
+  handleHeard((res.text || "").trim(), seg.startedAt, res.wakeWord);
 }
 
 /** 识别出一句话后决定要不要发给塔菲；startedAt 是这句话开口的时间 */
-function handleHeard(text, startedAt = Date.now()) {
+function handleHeard(text, startedAt = Date.now(), wakeWord) {
   // 识别期间也可能开始试听语音，等结果回来时仍要遵守暂停和回声保护。
-  if (!text || handsFreePaused()) return;
+  if (handsFreePaused()) return;
+  if (wakeWord) {
+    // 主进程已从声音里确认唤醒词，text 只含名字后面的请求，不依赖 ASR 如何拼名字。
+    if (meaningful(text)) handsFreeSend(`${wakeWord}，${text}`);
+    else wakeOnly();
+    return;
+  }
+  if (!text) return;
   const wake = matchWakeWord(text, voiceCfg.wakeWords);
   if (wake) {
     if (meaningful(wake.rest)) handsFreeSend(wake.text);

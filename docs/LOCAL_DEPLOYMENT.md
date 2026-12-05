@@ -112,7 +112,9 @@ npm run start:local
 
 免按键说话默认关闭。右键塔菲或托盘 →“免按键说话”→“喊‘塔菲’再说”，之后可说“塔菲，今天天气怎么样”。回复结束后 8 秒内可以直接接着说。它复用当前的本地 SenseVoice 与 `tts` 配置，兼容原版 9880 和已配置的 2.3 / 9881；切换监听模式不会更换音色。模型生成、播放和回声保护期间暂停监听；点“停”或 × 可停止朗读。
 
-`npm run voice:handsfree:check` 可检查真实 Taffy 合成 → SenseVoice → 模拟“一直听”发送 → 塔菲回复音频与播放期间暂停/恢复监听。该检查读取已有的本地语音地址，不修改配置，不采集麦克风，也不请求 Claude。唤醒词路由由单元测试覆盖，真人麦克风叫名与实际聊天仍需下面的人工验收；合成音频中的“塔菲”可能被识别成“他们”等其他词，这些常见词不会用于宽松唤醒匹配。
+默认“塔菲”由本地声音关键词检测辅助唤醒，不依赖 SenseVoice 把名字写对。首次开启 wake 模式时，程序会下载并校验约 13MB 的 sherpa-onnx Zipformer zh-en 3M 唤醒模型（CPU）；文件位于 `%APPDATA%\agent-taffy\models\kws-zipformer-zh-en-3m-2025-12-20`。自定义唤醒词和英文仍走文字匹配。模型来源及版本见 `src/stt/wake.ts` 和 [官方模型说明](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/)。
+
+`npm run voice:handsfree:check` 检查真实 Taffy 合成 → SenseVoice → 模拟“一直听”发送 → 塔菲回复音频与播放期间暂停/恢复监听。叫名应另用真实 PCM16 单声道录音运行 `npm.cmd run voice:wake:check -- --file "D:\audio\taffy-call.wav"`；负例加 `--expect ignore`。它会回放实际分段、声音关键词检测和 renderer 唤醒流程；不修改配置、不采集麦克风、不请求 Claude。合成模型可能把短名字读错，因此不能用合成文本标签代替真人发音验收，也不会将“他们”等普通词加作唤醒别名。
 
 首次人工验收时，应确认麦克风能录到用户的声音、识别文字符合实际、能收到 Claude 回复且扬声器正常播放。自动检查不会采集真实麦克风或调用 Claude。
 

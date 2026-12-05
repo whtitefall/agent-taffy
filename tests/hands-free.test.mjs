@@ -76,8 +76,39 @@ test("speech that doesn't call her is ignored in wake mode, and short noises are
   assert.equal(app.calls.transcribe.length, 1);
   assert.deepEqual(app.calls.sent, []);
   assert.equal(shown(app, "bubble"), false);
-  await mumble(app, 2); // 咳嗽、关门
+  await mumble(app, 1); // 比两字短名字更短的杂音
   assert.equal(app.calls.transcribe.length, 1);
+});
+
+test("acoustic wake detection hears a short name independently of its ASR spelling", async () => {
+  // 主进程用声学唤醒识别名字，并仅返回名字后的文字；原始 ASR 写成“他们”也不用扩展文字别名。
+  const app = await listening("wake", { transcribe: () => Promise.resolve({ text: "", wakeWord: "塔菲", rawText: "他们" }) });
+  await mumble(app, 2);
+  assert.equal(app.calls.transcribe.length, 1);
+  assert.equal(app.calls.transcribe[0].request.detectWake, true);
+  assert.deepEqual(app.calls.sent, []);
+  assert.match(app.element("bubble-text").textContent, /本小姐在/);
+  assert.equal(app.calls.showPet, 1);
+});
+
+test("an acoustic wake routes only the command tail once", async () => {
+  const app = await listening("wake", { transcribe: () => Promise.resolve({ text: "现在几点了", wakeWord: "塔菲" }) });
+  await mumble(app);
+  assert.deepEqual(app.calls.sent, ["塔菲，现在几点了"]);
+  assert.equal(app.calls.showPet, 1);
+});
+
+test("ordinary words without an acoustic wake stay ignored and always mode retains its noise gate", async () => {
+  const wake = await listening();
+  await say(wake, "他们");
+  assert.deepEqual(wake.calls.sent, []);
+
+  const always = await listening("always");
+  await mumble(always, 2);
+  assert.equal(always.calls.transcribe.length, 0);
+  await say(always, "今天天气很好");
+  assert.equal(always.calls.transcribe[0].request, undefined);
+  assert.deepEqual(always.calls.sent, ["今天天气很好"]);
 });
 
 test("just her name gets an answer, and the next sentence needs no name for a few seconds", async () => {
@@ -188,7 +219,7 @@ test("typing while a sentence is being recognized wins over the late result", as
   await mumble(app);
   assert.equal(app.calls.transcribe.length, 1);
   app.run("sendText('键盘消息')");
-  finish({ text: "塔菲，帮我查天气" });
+  finish({ text: "帮我查天气", wakeWord: "塔菲" });
   await settle();
   assert.deepEqual(app.calls.sent, ["键盘消息"]);
 });
@@ -200,7 +231,7 @@ test("voice setting updates discard pending hands-free recognition without reope
     await mumble(app);
     assert.equal(app.calls.transcribe.length, 1);
     app.api("onVoiceConfig", { listenMode: mode });
-    finish({ text: "塔菲，旧设置下录下的话" });
+    finish({ text: "旧设置下录下的话", wakeWord: "塔菲" });
     await settle();
     assert.deepEqual(app.calls.sent, []);
     assert.equal(app.calls.media, 1);
@@ -235,7 +266,7 @@ test("late recognition cannot interrupt a voice preview while it is generating o
     await mumble(app);
     if (phase === "generating") app.api("onAudioStatus", "正在生成语音…");
     else app.api("onAudio", audio);
-    finish({ text: "塔菲，识别稍晚返回的话" });
+    finish({ text: "识别稍晚返回的话", wakeWord: "塔菲" });
     await settle();
     assert.deepEqual(app.calls.sent, []);
     if (phase === "playing") assert.equal(app.calls.audio[0].paused, false);
