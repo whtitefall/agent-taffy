@@ -1,6 +1,7 @@
 import { query, type PermissionResult, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AppConfig } from "./config.js";
 import type { PetState } from "./pet.js";
+import { classifyRisk, type Decision, type Risk } from "./safety.js";
 
 export interface TurnHandlers {
   onState(state: PetState): void;
@@ -8,8 +9,10 @@ export interface TurnHandlers {
   onTool(name: string, input: Record<string, unknown>): void;
   onDone(fullText: string): void;
   onError(message: string): void;
-  /** 需要主人确认的工具调用；返回 true 表示允许 */
-  askPermission(toolName: string, input: Record<string, unknown>): Promise<boolean>;
+  /** 需要主人确认的工具调用；返回 true 表示允许。risk.high 表示删文件、改系统设置这类高危操作 */
+  askPermission(toolName: string, input: Record<string, unknown>, risk: Risk): Promise<boolean>;
+  /** 每一步操作和它是怎么被放行/拒绝的，写进操作日志 */
+  onAction(toolName: string, input: Record<string, unknown>, decision: Decision, risk: Risk): void;
   onSession(sessionId: string): void;
 }
 
@@ -63,8 +66,12 @@ export class TaffyAgent {
           abortController: this.abort,
           env: authEnv(this.cfg.auth),
           canUseTool: async (toolName, input): Promise<PermissionResult> => {
-            // 信任模式：不打扰主人，直接执行（每一步仍会在气泡里显示正在做什么）
-            const ok = this.cfg.trustMode || (await h.askPermission(toolName, input));
+            // 信任模式：不打扰主人，直接执行（每一步仍会在气泡里显示正在做什么）；
+            // 但删文件、改系统设置这类高危操作仍然先问一句
+            const risk = classifyRisk(toolName, input);
+            const auto = this.cfg.trustMode && !(risk.high && this.cfg.confirmRisky);
+            const ok = auto || (await h.askPermission(toolName, input, risk));
+            h.onAction(toolName, input, auto ? "自动放行" : ok ? "已允许" : "已拒绝", risk);
             return ok
               ? { behavior: "allow", updatedInput: input }
               : { behavior: "deny", message: "主人拒绝了这个操作" };
@@ -101,8 +108,11 @@ export class TaffyAgent {
             if (msg.parent_tool_use_id) break;
             for (const block of msg.message.content) {
               if (block.type === "tool_use") {
+                const input = (block.input ?? {}) as Record<string, unknown>;
                 h.onState("running");
-                h.onTool(block.name, (block.input ?? {}) as Record<string, unknown>);
+                h.onTool(block.name, input);
+                // 只读工具不经过 canUseTool，在这里记进日志
+                if (AUTO_ALLOWED.includes(block.name)) h.onAction(block.name, input, "只读", { high: false });
               }
             }
             if (msg.error) h.onError(friendlyError(msg.error));

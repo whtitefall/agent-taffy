@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
+import { ActionLog } from "./safety.js";
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
 import { DEFAULT_STT_COMMON, LISTEN_MODES, type ListenMode } from "./stt/config.js";
 import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
@@ -26,6 +27,7 @@ let stt: SttProvider;
 let wakeDetector: ReturnType<typeof createWakeDetector>;
 let speech: AbortController | null = null;
 let conversationVersion = 0;
+let actionLog: ActionLog;
 
 function send(channel: string, ...args: unknown[]) {
   if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -159,6 +161,7 @@ function buildTrayMenu() {
     { type: "separator" },
     { label: "打开配置文件", click: () => shell.openPath(configPath()) },
     { label: "打开工作目录", click: () => shell.openPath(cfg.workDir) },
+    { label: "查看操作日志", click: () => openActionLog() },
     { type: "separator" },
     { label: "退出塔菲", click: () => app.quit() },
   ]);
@@ -172,8 +175,17 @@ function setTrustMode(on: boolean) {
   refreshTrayMenu();
   send(
     "bubble:note",
-    on ? "信任模式已打开：本小姐做事不再弹窗问你啦" : "信任模式已关闭：运行命令、改文件前会先问你",
+    on ? "信任模式已打开：本小姐做事不再弹窗问你啦，删文件、改系统设置前还是会问一句" : "信任模式已关闭：运行命令、改文件前会先问你",
   );
+}
+
+/** 用记事本等默认程序打开操作日志；还没有记录时先建一个空文件 */
+function openActionLog() {
+  if (!fs.existsSync(actionLog.file)) {
+    fs.mkdirSync(path.dirname(actionLog.file), { recursive: true });
+    fs.writeFileSync(actionLog.file, "\ufeff", "utf8");
+  }
+  void shell.openPath(actionLog.file);
 }
 
 function newConversation() {
@@ -441,9 +453,25 @@ function registerIpc() {
         send("agent:error", m);
         void speak(m);
       },
-      askPermission: async (toolName, input) => {
+      onAction: (name, input, decision, risk) => {
+        actionLog.add({ tool: name, detail: describeTool(name, input), decision, reason: risk.high ? risk.reason : undefined });
+      },
+      askPermission: async (toolName, input, risk) => {
         if (!win || version !== conversationVersion) return false;
         win.show();
+        if (risk.high) {
+          // 高危操作：只能允许这一次，默认按钮是拒绝，也不提供“总是允许”
+          const { response } = await dialog.showMessageBox(win, {
+            type: "warning",
+            buttons: ["拒绝", "允许这一次"],
+            defaultId: 0,
+            cancelId: 0,
+            title: "塔菲想要执行高危操作",
+            message: `塔菲想要${risk.reason ?? "执行高危操作"}，确定要让她做吗？`,
+            detail: `${describeTool(toolName, input)}\n\n这类操作做错了很难挽回，所以即使开着信任模式也会先问你。做过的每一步都可以在右键菜单“查看操作日志”里回看。`,
+          });
+          return response === 1 && version === conversationVersion;
+        }
         const { response } = await dialog.showMessageBox(win, {
           type: "question",
           buttons: ["允许", "拒绝", "总是允许（不再询问）"],
@@ -451,7 +479,7 @@ function registerIpc() {
           cancelId: 1,
           title: "塔菲想要执行操作",
           message: "塔菲想要执行下面的操作，可以吗？",
-          detail: `${describeTool(toolName, input)}\n\n选“总是允许”会打开信任模式，可以在右键菜单里关掉。`,
+          detail: `${describeTool(toolName, input)}\n\n选“总是允许”会打开信任模式（删文件、改系统设置这类高危操作仍会先问你），可以在右键菜单里关掉。`,
         });
         if (response === 2) setTrustMode(true);
         return (response === 0 || response === 2) && version === conversationVersion;
@@ -475,6 +503,7 @@ app.on("second-instance", () => {
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
   cfg = loadConfig();
+  actionLog = new ActionLog(path.join(app.getPath("userData"), "actions.log"));
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
   agent = new TaffyAgent(cfg, persona);
   setupTts();

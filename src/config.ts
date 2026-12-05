@@ -30,6 +30,11 @@ export interface AppConfig {
    * 这不是 Windows 管理员权限，她仍然只拥有你当前账户的权限。
    */
   trustMode: boolean;
+  /**
+   * 安全兜底：即使开着信任模式，删文件、改注册表/系统设置、关机、卸载软件这类高危操作也先弹窗确认。
+   * 默认 true；改成 false 则信任模式下全部直接执行（不推荐）。所有操作都会记进操作日志。
+   */
+  confirmRisky: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -44,6 +49,7 @@ const DEFAULTS: AppConfig = {
   tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
   trustMode: true,
+  confirmRisky: true,
 };
 
 export function configPath(): string {
