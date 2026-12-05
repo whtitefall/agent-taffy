@@ -1,0 +1,59 @@
+:root {
+  --bg: #fff8fb;
+  --fg: #3b2a35;
+  --border: #f3a6c8;
+  --accent: #e86aa6;
+  --muted: #9a7d8c;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 14px 16px;
+  background: var(--bg);
+  color: var(--fg);
+  font: 14px/1.5 "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+}
+header { display: flex; align-items: center; justify-content: space-between; }
+h1 { margin: 0; font-size: 18px; color: var(--accent); }
+h2 { margin: 14px 0 4px; font-size: 13px; color: var(--muted); font-weight: normal; }
+.hint { margin: 6px 0; color: var(--muted); font-size: 12px; }
+.warn { color: #c0392b; }
+.hidden { display: none !important; }
+#add-row { display: flex; gap: 6px; margin: 10px 0 4px; }
+#add-text { flex: 1; min-width: 0; }
+input[type="text"], select {
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--fg);
+  font: inherit;
+}
+button {
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--fg);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { border-color: var(--accent); color: var(--accent); }
+button.danger:hover { border-color: #c0392b; color: #c0392b; }
+.item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  margin: 3px 0;
+  background: #fff;
+  border: 1px solid #f6d3e3;
+  border-radius: 8px;
+}
+.item .text { flex: 1; word-break: break-all; user-select: text; }
+.item.done .text { color: var(--muted); text-decoration: line-through; }
+.item input[type="checkbox"] { margin-top: 4px; }
+.item .meta { color: var(--muted); font-size: 11px; }
+.item button { padding: 0 6px; font-size: 12px; }
+.item input.edit { flex: 1; }
+footer { display: flex; justify-content: space-between; margin-top: 16px; }

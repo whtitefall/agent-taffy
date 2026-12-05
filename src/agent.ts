@@ -1,5 +1,7 @@
-import { query, type PermissionResult, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type McpServerConfig, type PermissionResult, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AppConfig } from "./config.js";
+import type { MemoryStore } from "./memory.js";
+import { createMemoryServer, MEMORY_SERVER, MEMORY_TOOLS, memoryPrompt } from "./memory-tools.js";
 import type { PetState } from "./pet.js";
 
 export interface TurnHandlers {
@@ -22,7 +24,18 @@ export class TaffyAgent {
   constructor(
     private cfg: AppConfig,
     private persona: string,
+    private memory: MemoryStore | null = null,
   ) {}
+
+  /** 长期记忆打开时，每轮都把最新的记忆拼进系统提示词，并提供记忆工具 */
+  private memoryOptions(): { systemPrompt: string; tools: string[]; servers: Record<string, McpServerConfig> } {
+    if (!this.memory || this.cfg.memory === false) return { systemPrompt: this.persona, tools: [], servers: {} };
+    return {
+      systemPrompt: `${this.persona.trimEnd()}\n\n${memoryPrompt(this.memory)}\n`,
+      tools: MEMORY_TOOLS,
+      servers: { [MEMORY_SERVER]: createMemoryServer(this.memory) },
+    };
+  }
 
   get busy(): boolean {
     return this.abort !== null;
@@ -47,22 +60,25 @@ export class TaffyAgent {
     let streamedThisMessage = false;
 
     try {
+      const mem = this.memoryOptions();
       const q = query({
         prompt: text,
         options: {
           model: this.cfg.model,
           effort: this.cfg.effort,
-          systemPrompt: this.persona,
+          systemPrompt: mem.systemPrompt,
           cwd: this.cfg.workDir,
           resume: this.cfg.sessionId,
           includePartialMessages: true,
-          allowedTools: AUTO_ALLOWED,
+          allowedTools: [...AUTO_ALLOWED, ...mem.tools],
+          mcpServers: mem.servers,
           permissionMode: "default",
           // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
           settingSources: [],
           abortController: this.abort,
           env: authEnv(this.cfg.auth),
           canUseTool: async (toolName, input): Promise<PermissionResult> => {
+            if (mem.tools.includes(toolName)) return { behavior: "allow", updatedInput: input };
             // 信任模式：不打扰主人，直接执行（每一步仍会在气泡里显示正在做什么）
             const ok = this.cfg.trustMode || (await h.askPermission(toolName, input));
             return ok

@@ -30,6 +30,11 @@ export interface AppConfig {
    * 这不是 Windows 管理员权限，她仍然只拥有你当前账户的权限。
    */
   trustMode: boolean;
+  /**
+   * 长期记忆：塔菲把主人的习惯、常用路径、待办等记在 userData\memory.json，下次打开还记得。
+   * 关掉后不再读取也不再记新的（已有的记忆文件保留，可在托盘菜单“塔菲的记忆”里查看或清空）。
+   */
+  memory: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -44,6 +49,7 @@ const DEFAULTS: AppConfig = {
   tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
   trustMode: true,
+  memory: true,
 };
 
 export function configPath(): string {
