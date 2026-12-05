@@ -9,7 +9,7 @@
 | 项目 | 要求或位置 |
 | --- | --- |
 | 系统 | Windows 10/11 x64；当前安装/启动脚本不面向 Linux、macOS |
-| Node.js | 20+，推荐 22+；`npm ci` 使用仓库锁文件 |
+| Node.js | 22.12+；锁定的 Electron 及构建依赖要求此版本，`npm ci` 使用仓库锁文件 |
 | Python | 3.11 x64；默认通过 `py -3.11` 创建独立 venv |
 | GPU | NVIDIA 驱动正常时可用 CUDA；无需另外安装 CUDA Toolkit，脚本安装 CUDA 12.4 版 PyTorch |
 | 无 GPU | 使用下面的 CPU 安装路径 |
@@ -111,6 +111,24 @@ npm run start:local
 它会复用已就绪的本地服务，再 build 并启动 Electron。窗口位于屏幕右下角，`Alt+T` 打字，`Alt+V` 语音输入。语音输入停顿约 1.2 秒后自动识别并发送；`Esc` 或“停”按钮可取消录音/识别。回复由本地 Taffy 朗读。
 
 首次人工验收时，应确认麦克风能录到用户的声音、识别文字符合实际、能收到 Claude 回复且扬声器正常播放。自动检查不会采集真实麦克风或调用 Claude。
+
+## 双击启动的 Windows 安装版
+
+```powershell
+npm ci
+npm run dist
+npm run verify:package
+```
+
+安装包生成在 `release\agent-taffy-setup-0.1.0.exe`；安装后可从桌面或开始菜单的“塔菲”图标启动。`npm run dist:dir` 只生成 `release\win-unpacked`，用于验证打包后的运行资源。
+
+`verify:package` 使用打包的 Electron 检查运行资源、加载包内 Sherpa 原生模块和 Claude SDK，并执行包内 `claude.exe --version`，不调用 Claude 聊天或采集麦克风。也可用 `node packaging/verify-app.mjs <exe路径> <PCM16单声道WAV路径>` 额外验证包内识别引擎。
+
+安装版包含 Electron、Claude SDK 及其原生执行文件、SenseVoice 的 Node 原生模块，运行桌宠无需另开 Node 终端。它仍使用同一份 `%APPDATA%\agent-taffy` 配置与识别模型，并从已配置的位置查找宠物素材。
+
+**安装版不包含 Python、TTS 权重或部署脚本，也不会自动启动模型服务。** 首次先完成上面的模型部署；电脑重启后先在源码目录执行 `npm.cmd run tts:start -- -Background`，再双击图标。配置使用 9881 的 2.3 测试版时，则先执行 `npm.cmd run tts:v23:start -- -Background`。更新安装包只更新桌宠程序，不会重启已运行的 Python 服务。
+
+构建输出与由本机素材生成的图标均在 `.gitignore` 中；源码提交不会带入安装包、模型权重、配置或密钥。
 
 ## CPU 部署
 

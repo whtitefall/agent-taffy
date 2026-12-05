@@ -1,0 +1,71 @@
+// Use the packaged Electron runtime, not source-tree dependencies.
+// Optional second argument: a mono PCM16 WAV for real offline recognition.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+const executable = path.resolve(process.argv[2] || "release/win-unpacked/agent-taffy.exe");
+const appRoot = path.join(path.dirname(executable), "resources", "app");
+for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "src/preload.cjs",
+  "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js", "prompts/taffy.md"]) {
+  assert.ok(fs.existsSync(path.join(appRoot, name)), `Missing packaged resource: ${name}`);
+}
+for (const name of ["key.txt", "config.json", ".env", "scripts", "docs", "tests", "pets"]) {
+  assert.ok(!fs.existsSync(path.join(appRoot, name)), `Unexpected private or development resource: ${name}`);
+}
+
+const probe = String.raw`
+(async () => {
+  const assert = require('node:assert/strict');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const {createRequire} = require('node:module');
+  const {pathToFileURL} = require('node:url');
+  const {execFileSync} = require('node:child_process');
+  const root = process.env.TAFFY_PACKAGED_ROOT;
+  const packagedRequire = createRequire(path.join(root, 'package.json'));
+  const sherpa = packagedRequire('sherpa-onnx-node');
+  assert.equal(typeof sherpa.OfflineRecognizer.createAsync, 'function');
+  const sdk = await import(pathToFileURL(packagedRequire.resolve('@anthropic-ai/claude-agent-sdk')).href);
+  assert.equal(typeof sdk.query, 'function');
+  const claude = packagedRequire.resolve('@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe');
+  const version = execFileSync(claude, ['--version'], {encoding:'utf8', windowsHide:true, timeout:20000}).trim();
+  const result = {electron:process.versions.electron, node:process.version, sdk:version, nativeSttLoaded:true};
+  if (process.env.TAFFY_PACKAGED_SAMPLE) {
+    const wav = fs.readFileSync(process.env.TAFFY_PACKAGED_SAMPLE);
+    assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+    assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+    let rate, data;
+    for (let offset = 12; offset + 8 <= wav.length;) {
+      const type = wav.toString('ascii', offset, offset + 4);
+      const size = wav.readUInt32LE(offset + 4), start = offset + 8;
+      assert.ok(start + size <= wav.length, 'Truncated WAV');
+      if (type === 'fmt ') {
+        assert.ok(size >= 16);
+        assert.equal(wav.readUInt16LE(start), 1);
+        assert.equal(wav.readUInt16LE(start + 2), 1);
+        assert.equal(wav.readUInt16LE(start + 14), 16);
+        rate = wav.readUInt32LE(start + 4);
+      } else if (type === 'data') data = wav.subarray(start, start + size);
+      offset = start + size + (size & 1);
+    }
+    assert.ok(rate && data?.length && data.length % 2 === 0, 'Missing mono PCM16 data');
+    const samples = Float32Array.from({length:data.length / 2}, (_, index) => data.readInt16LE(index * 2) / 32768);
+    const {createStt} = await import(pathToFileURL(path.join(root, 'dist/stt/index.js')).href);
+    const stt = createStt({provider:'sensevoice', language:'zh'}, {
+      baseDir:root, dataDir:path.join(process.env.APPDATA, 'agent-taffy')
+    });
+    result.recognized = await stt.transcribe({samples, sampleRate:rate, wav});
+    assert.ok(result.recognized.trim(), 'Packaged recognizer returned empty text');
+  }
+  console.log(JSON.stringify(result, null, 2));
+})().catch(error => { console.error(error); process.exitCode = 1; });
+`;
+const output = execFileSync(executable, ["--eval", probe], {
+  cwd: process.env.TEMP || path.dirname(executable),
+  env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", TAFFY_PACKAGED_ROOT: appRoot,
+    TAFFY_PACKAGED_SAMPLE: process.argv[3] ? path.resolve(process.argv[3]) : "" },
+  windowsHide: true, encoding: "utf8", timeout: 120000, maxBuffer: 1024 * 1024,
+});
+process.stdout.write(output);

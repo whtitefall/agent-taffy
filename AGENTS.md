@@ -18,7 +18,7 @@
 
 ## Deployment sequence
 
-1. Inspect `git status`, Node version and Python 3.11 availability. Keep unrelated local changes.
+1. Inspect `git status`, Node 22.12+ and Python 3.11 availability. Keep unrelated local changes.
 2. `npm ci`.
 3. Exit this project's running desktop pet before running setup, because setup updates its voice configuration.
 4. `npm run tts:setup` (GPU build), or `npm.cmd run tts:setup -- -CpuOnly`.
@@ -47,6 +47,7 @@ The default start command does not remember custom `-DataDir` or `-Port`. Use th
 - `npm run typecheck`: TypeScript checks.
 - `npm test`: offline unit and recording lifecycle regression tests.
 - `npm run voice:check`: real model check, no Claude request or real microphone recording.
+- `npm run dist` builds the Windows installer; `npm run verify:package` checks the packaged runtime and its native dependencies. The installer starts the pet only; Python TTS remains a separately deployed service.
 - Keep local Taffy `fallback: false` unless the user selects another behavior; failure should not silently change the configured voice.
 - Preserve cancellation across microphone permission requests, AudioWorklet startup, transcription, new conversations and typed input.
 - Keep microphone permission scoped to audio in the pet window.

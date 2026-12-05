@@ -1,0 +1,45 @@
+# Windows 打包配置：npm run dist 在 release\ 里生成安装包
+appId: local.agent-taffy.desktop-pet
+productName: 塔菲
+executableName: agent-taffy
+copyright: 仅供个人使用
+directories:
+  output: release
+  buildResources: build
+# 只打包运行需要的文件（生产依赖的 node_modules 会自动带上）。
+# 不打包：key.txt、config.json、pets\（宠物素材运行时从 ~/.codex/pets 读取）、
+# scripts\ 和 docs\（本地语音部署）、tests\、TypeScript 源码。
+files:
+  - package.json
+  - dist/**
+  - "!dist/**/*.map"
+  - src/preload.cjs
+  - renderer/**
+  - prompts/**
+  - tts-plugins/**
+  - stt-plugins/**
+  # 手机端网页（iOS 客户端那条分支加的，运行时从 ROOT/mobile 读取；没有这个目录时忽略）
+  - mobile/**
+# Agent SDK 要启动自带的 claude.exe，语音识别要加载原生 .node 文件，不打进 asar 最省心
+asar: false
+# 依赖都是预编译好的（N-API），不用重新编译
+npmRebuild: false
+afterPack: packaging/after-pack.cjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  # 不签名。electron-builder 改 exe 用的工具在没开“开发者模式”的 Windows 上解压会失败，
+  # 图标和版本信息改由 packaging/after-pack.cjs 用 rcedit 写进 exe
+  signAndEditExecutable: false
+nsis:
+  oneClick: true
+  perMachine: false
+  createDesktopShortcut: always
+  createStartMenuShortcut: true
+  shortcutName: 塔菲
+  runAfterFinish: false
+  deleteAppDataOnUninstall: false
+  artifactName: agent-taffy-setup-${version}.${ext}
