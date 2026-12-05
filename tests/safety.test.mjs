@@ -49,6 +49,28 @@ test("everyday commands stay automatic in trust mode", () => {
   }
 });
 
+test("quoted Windows command bodies still identify deletion commands", () => {
+  for (const command of [
+    'cmd /c "del /q C:\\temp\\x.txt"',
+    'cmd.exe /c "rd /s /q build"',
+    'CMD /D /C "erase /q old.txt"',
+    'cmd /c ""del" /q old.txt"',
+  ]) {
+    for (const tool of ["Bash", "PowerShell"]) {
+      assert.equal(classifyRisk(tool, { command }).high, true, `${tool}: ${command}`);
+    }
+  }
+  assert.equal(bash('cmd /c "model --version"').high, false);
+  assert.equal(bash('cmd /c "rmdir-helper --version"').high, false);
+});
+
+test("safe Git branch deletion stays distinct from force deletion", () => {
+  assert.equal(bash("git branch -d fully-merged").high, false);
+  assert.equal(bash("git branch -D unmerged-work").high, true);
+  assert.equal(bash("git.exe branch -D unmerged-work").high, true);
+  assert.equal(bash("GIT branch -D unmerged-work").high, true);
+});
+
 test("writing into system folders is high risk, the workspace is not", () => {
   assert.equal(classifyRisk("Write", { file_path: "C:\\Windows\\System32\\x.dll" }).high, true);
   assert.equal(classifyRisk("Edit", { file_path: "C:\\Program Files\\App\\config.ini" }).high, true);

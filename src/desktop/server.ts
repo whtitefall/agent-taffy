@@ -10,6 +10,8 @@ const P = `mcp__${DESKTOP_SERVER}__`;
 export const DESKTOP_READONLY_TOOLS = [`${P}screenshot`, `${P}list_windows`, `${P}wait`];
 
 export interface DesktopOptions {
+  /** Checked again after awaits and between chunks, so stale tool servers cannot restart control. */
+  isEnabled?: () => boolean;
   /** 截图缩小到不超过这个尺寸（越大越清楚，也越费额度） */
   maxWidth?: number;
   maxHeight?: number;
@@ -31,6 +33,9 @@ export function desktopTools(backend: DesktopBackend, opts: DesktopOptions = {})
   let screens: Display[] | null = null;
   /** 我们自己最后把鼠标放到的位置，用来区分“主人甩到角落”和“塔菲自己点到角落” */
   let lastPlaced: { x: number; y: number } | null = null;
+  function checkEnabled() {
+    if (opts.isEnabled && !opts.isEnabled()) throw new Error("桌面控制已关闭或任务已取消");
+  }
 
   async function display(index = 0): Promise<Display> {
     if (!screens) screens = parseScreens((await backend.request("screens"))[0] ?? "");
@@ -46,10 +51,14 @@ export function desktopTools(backend: DesktopBackend, opts: DesktopOptions = {})
 
   /** 动手前检查紧急停止：主人把鼠标移到主屏左上角 */
   async function guard(): Promise<void> {
+    checkEnabled();
     const c = await cursor();
     const primary = await display(0);
-    const inCorner = c.x <= primary.x + 2 && c.y <= primary.y + 2;
-    const placedByUs = lastPlaced && lastPlaced.x <= primary.x + 2 && lastPlaced.y <= primary.y + 2;
+    checkEnabled();
+    const corner = (p: { x: number; y: number }) =>
+      p.x >= primary.x && p.x <= primary.x + 2 && p.y >= primary.y && p.y <= primary.y + 2;
+    const inCorner = corner(c);
+    const placedByUs = lastPlaced && corner(lastPlaced);
     if (inCorner && !placedByUs) {
       opts.onEmergencyStop?.();
       throw new Error("主人把鼠标移到了屏幕左上角：紧急停止。不要再操作鼠标键盘，告诉主人已经停下了。");
@@ -73,6 +82,7 @@ export function desktopTools(backend: DesktopBackend, opts: DesktopOptions = {})
 
   const look = <A>(fn: (a: A) => Promise<Result>) => async (a: A): Promise<Result> => {
     try {
+      checkEnabled();
       return await fn(a);
     } catch (e) {
       screens = null;
@@ -190,7 +200,14 @@ export function desktopTools(backend: DesktopBackend, opts: DesktopOptions = {})
       "在当前有焦点的输入框里打字（支持中文，不经过输入法）。换行会按回车。先点一下输入框让它获得焦点。",
       { text: z.string().min(1).max(5000) },
       act(async ({ text: t }) => {
-        await backend.request("type", Buffer.from(t, "utf8").toString("base64"));
+        // Each request stays well below the helper timeout; permit cancellation
+        // and the user's corner stop between chunks without splitting surrogate pairs.
+        const characters = [...t];
+        for (let offset = 0; offset < characters.length; offset += 200) {
+          await guard();
+          const chunk = characters.slice(offset, offset + 200).join("");
+          await backend.request("type", Buffer.from(chunk, "utf8").toString("base64"));
+        }
         return `已输入 ${[...t].length} 个字。`;
       }),
     ),
@@ -204,7 +221,10 @@ export function desktopTools(backend: DesktopBackend, opts: DesktopOptions = {})
       },
       act(async ({ keys, repeat = 1 }) => {
         const spec = encodeCombo(parseCombo(keys));
-        for (let i = 0; i < repeat; i++) await backend.request("keys", spec);
+        for (let i = 0; i < repeat; i++) {
+          await guard();
+          await backend.request("keys", spec);
+        }
         return `已按下 ${keys}${repeat > 1 ? ` ×${repeat}` : ""}。`;
       }),
     ),

@@ -47,6 +47,17 @@ test("update, complete, forget and clear", () => {
   assert.equal(s.size, 0);
 });
 
+test("a rejected update cannot mutate memory or be persisted by a later write", () => {
+  const file = tmpFile();
+  const s = new MemoryStore(file);
+  const original = s.add("fact", "原来的内容").entry;
+  const rejected = s.update(original.id, { text: "不应该保存的内容", kind: "invalid-kind" });
+  assert.equal(rejected.ok, false);
+  assert.deepEqual(s.get(original.id), original);
+  s.add("habit", "另一条合法的记忆");
+  assert.deepEqual(new MemoryStore(file).get(original.id), original);
+});
+
 test("the prompt lists open memories with ids and hides finished to-dos", () => {
   const s = new MemoryStore(tmpFile());
   assert.match(memoryPrompt(s), /还什么都没记/);
@@ -102,4 +113,35 @@ test("the agent's memory tools read and write the store", async () => {
   assert.equal(missing.isError, true);
   await tools.forget.handler({ id: "m1" }, {});
   assert.equal(s.size, 0);
+});
+
+test("existing memory tools reject every write while disabled and work after re-enabling", async () => {
+  const file = tmpFile();
+  const s = new MemoryStore(file);
+  const fact = s.add("fact", "原来的事实").entry;
+  const todo = s.add("todo", "尚未完成的待办").entry;
+  let enabled = true;
+  const tools = Object.fromEntries(memoryTools(s, () => enabled).map((tool) => [tool.name, tool]));
+  const original = s.list();
+  enabled = false;
+  for (const [name, args] of [
+    ["remember", { kind: "habit", text: "关闭期间不应新增" }],
+    ["update_memory", { id: fact.id, text: "关闭期间不应修改" }],
+    ["forget", { id: fact.id }],
+    ["complete_todo", { id: todo.id }],
+  ]) {
+    const result = await tools[name].handler(args, {});
+    assert.equal(result.isError, true, name);
+    assert.match(result.content[0].text, /长期记忆已关闭/);
+    assert.deepEqual(s.list(), original, name);
+  }
+  assert.deepEqual(new MemoryStore(file).list(), original);
+  enabled = true;
+  assert.notEqual((await tools.remember.handler({ kind: "habit", text: "重新开启后可以记住" }, {})).isError, true);
+  assert.notEqual((await tools.update_memory.handler({ id: fact.id, text: "重新开启后可以修改" }, {})).isError, true);
+  assert.equal(s.get(fact.id).text, "重新开启后可以修改");
+  assert.notEqual((await tools.complete_todo.handler({ id: todo.id }, {})).isError, true);
+  assert.ok(s.get(todo.id).doneAt);
+  assert.notEqual((await tools.forget.handler({ id: fact.id }, {})).isError, true);
+  assert.equal(s.get(fact.id), undefined);
 });

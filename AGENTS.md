@@ -13,6 +13,9 @@
 - `src/stt/` runs SenseVoice Small locally through `sherpa-onnx-node` on CPU.
 - `src/stt/wake.ts` detects the default Chinese wake word acoustically on CPU; `wake-input.ts` transcribes only the command after a hit. Custom words retain text matching.
 - `src/agent.ts` uses the online Claude Agent SDK; speech alone does not require Claude login.
+- The agent combines memory and desktop MCP servers with trust mode, risk confirmation and action logging. Preserve all servers and tool policies when merging features.
+- `src/memory.ts` stores long-term memory under userData; memory tool handlers must re-check the live enable flag and turn cancellation.
+- `src/desktop/` uses an owned Windows helper process. Cancellation, disabling desktop control and request timeouts must stop pending input; tests use fake transports and must not type on the user's desktop.
 - `src/tts/` sends text to the local Taffy HTTP service.
 - `scripts/taffy-local-server.py` loads the pinned upstream Taffy generator and BERT once, using CUDA or CPU.
 - Default service: `http://127.0.0.1:9880`, health at `/health`, PCM16 WAV at `POST /tts`.

@@ -270,6 +270,7 @@ function memorySnapshot() {
 function setDesktopControl(on: boolean) {
   if (cfg.desktopControl === on) return;
   cfg.desktopControl = on;
+  if (!on) agent.cancel();
   saveConfig(cfg);
   refreshTrayMenu();
   send(
@@ -572,8 +573,8 @@ function registerIpc() {
       onAction: (name, input, decision, risk) => {
         actionLog.add({ tool: name, detail: describeTool(name, input), decision, reason: risk.high ? risk.reason : undefined });
       },
-      askPermission: async (toolName, input, risk) => {
-        if (!win || version !== conversationVersion) return false;
+      askPermission: async (toolName, input, risk, signal) => {
+        if (!win || version !== conversationVersion || signal.aborted) return false;
         win.show();
         if (risk.high) {
           // 高危操作：只能允许这一次，默认按钮是拒绝，也不提供“总是允许”
@@ -586,7 +587,7 @@ function registerIpc() {
             message: `塔菲想要${risk.reason ?? "执行高危操作"}，确定要让她做吗？`,
             detail: `${describeTool(toolName, input)}\n\n这类操作做错了很难挽回，所以即使开着信任模式也会先问你。做过的每一步都可以在右键菜单“查看操作日志”里回看。`,
           });
-          return response === 1 && version === conversationVersion;
+          return response === 1 && version === conversationVersion && !signal.aborted;
         }
         const { response } = await dialog.showMessageBox(win, {
           type: "question",
@@ -597,8 +598,9 @@ function registerIpc() {
           message: "塔菲想要执行下面的操作，可以吗？",
           detail: `${describeTool(toolName, input)}\n\n选“总是允许”会打开信任模式（删文件、改系统设置这类高危操作仍会先问你），可以在右键菜单里关掉。`,
         });
+        if (version !== conversationVersion || signal.aborted) return false;
         if (response === 2) setTrustMode(true);
-        return (response === 0 || response === 2) && version === conversationVersion;
+        return response === 0 || response === 2;
       },
     });
   });

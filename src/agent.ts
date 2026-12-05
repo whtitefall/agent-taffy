@@ -14,7 +14,7 @@ export interface TurnHandlers {
   onDone(fullText: string): void;
   onError(message: string): void;
   /** 需要主人确认的工具调用；返回 true 表示允许。risk.high 表示删文件、改系统设置这类高危操作 */
-  askPermission(toolName: string, input: Record<string, unknown>, risk: Risk): Promise<boolean>;
+  askPermission(toolName: string, input: Record<string, unknown>, risk: Risk, signal: AbortSignal): Promise<boolean>;
   /** 每一步操作和它是怎么被放行/拒绝的，写进操作日志 */
   onAction(toolName: string, input: Record<string, unknown>, decision: Decision, risk: Risk): void;
   onSession(sessionId: string): void;
@@ -32,15 +32,16 @@ export class TaffyAgent {
     private cfg: AppConfig,
     private persona: string,
     private memory: MemoryStore | null = null,
+    private runQuery: typeof query = query,
   ) {}
 
   /** 长期记忆打开时，每轮都把最新的记忆拼进系统提示词，并提供记忆工具 */
-  private memoryOptions(): { systemPrompt: string; tools: string[]; servers: Record<string, McpServerConfig> } {
+  private memoryOptions(signal: AbortSignal): { systemPrompt: string; tools: string[]; servers: Record<string, McpServerConfig> } {
     if (!this.memory || this.cfg.memory === false) return { systemPrompt: this.persona, tools: [], servers: {} };
     return {
       systemPrompt: `${this.persona.trimEnd()}\n\n${memoryPrompt(this.memory)}\n`,
       tools: MEMORY_TOOLS,
-      servers: { [MEMORY_SERVER]: createMemoryServer(this.memory) },
+      servers: { [MEMORY_SERVER]: createMemoryServer(this.memory, () => this.cfg.memory !== false && !signal.aborted) },
     };
   }
 
@@ -50,9 +51,11 @@ export class TaffyAgent {
 
   cancel(): void {
     this.abort?.abort();
+    this.desktop?.cancel();
   }
 
   dispose(): void {
+    this.abort?.abort();
     this.desktop?.dispose();
   }
 
@@ -65,15 +68,17 @@ export class TaffyAgent {
       h.onError("本小姐还在忙上一件事呢，等一下下～");
       return;
     }
-    this.abort = new AbortController();
+    const controller = new AbortController();
+    this.abort = controller;
     h.onState("waiting");
     let full = "";
     let streamedThisMessage = false;
     const desktopOn = Boolean(this.cfg.desktopControl && this.desktop);
 
     try {
-      const mem = this.memoryOptions();
-      const q = query({
+      const mem = this.memoryOptions(controller.signal);
+      const automaticTools = [...AUTO_ALLOWED, ...mem.tools, ...(desktopOn ? DESKTOP_READONLY_TOOLS : [])];
+      const q = this.runQuery({
         prompt: text,
         options: {
           model: this.cfg.model,
@@ -82,26 +87,30 @@ export class TaffyAgent {
           cwd: this.cfg.workDir,
           resume: this.cfg.sessionId,
           includePartialMessages: true,
-          allowedTools: [...AUTO_ALLOWED, ...mem.tools, ...(desktopOn ? DESKTOP_READONLY_TOOLS : [])],
+          allowedTools: automaticTools,
           mcpServers: {
             ...mem.servers,
             ...(desktopOn && this.desktop
-              ? { [DESKTOP_SERVER]: createDesktopServer(this.desktop, { onEmergencyStop: () => this.cancel() }) }
+              ? { [DESKTOP_SERVER]: createDesktopServer(this.desktop, {
+                  onEmergencyStop: () => this.cancel(),
+                  isEnabled: () => this.cfg.desktopControl && !controller.signal.aborted,
+                }) }
               : {}),
           },
           permissionMode: "default",
           // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
           settingSources: [],
-          abortController: this.abort,
+          abortController: controller,
           env: authEnv(this.cfg.auth),
           canUseTool: async (toolName, input): Promise<PermissionResult> => {
             // 信任模式：不打扰主人，直接执行（每一步仍会在气泡里显示正在做什么）；
             // 但删文件、改系统设置这类高危操作仍然先问一句
             const risk = classifyRisk(toolName, input);
-            const auto = mem.tools.includes(toolName) || (this.cfg.trustMode && !(risk.high && this.cfg.confirmRisky));
-            const ok = auto || (await h.askPermission(toolName, input, risk));
-            h.onAction(toolName, input, auto ? "自动放行" : ok ? "已允许" : "已拒绝", risk);
-            return ok
+            const auto = automaticTools.includes(toolName) || (this.cfg.trustMode && !(risk.high && this.cfg.confirmRisky));
+            const ok = !controller.signal.aborted && (auto || (await h.askPermission(toolName, input, risk, controller.signal)));
+            const allowed = ok && !controller.signal.aborted;
+            h.onAction(toolName, input, allowed ? auto ? "自动放行" : "已允许" : "已拒绝", risk);
+            return allowed
               ? { behavior: "allow", updatedInput: input }
               : { behavior: "deny", message: "主人拒绝了这个操作" };
           },
@@ -140,8 +149,11 @@ export class TaffyAgent {
                 const input = (block.input ?? {}) as Record<string, unknown>;
                 h.onState("running");
                 h.onTool(block.name, input);
-                // 只读工具不经过 canUseTool，在这里记进日志
-                if (AUTO_ALLOWED.includes(block.name)) h.onAction(block.name, input, "只读", { high: false });
+                // SDK 自动允许的工具不会经过 canUseTool；记忆改写也要记录。
+                if (automaticTools.includes(block.name)) {
+                  const readOnly = (AUTO_ALLOWED.includes(block.name) && block.name !== "TodoWrite") || DESKTOP_READONLY_TOOLS.includes(block.name);
+                  h.onAction(block.name, input, readOnly ? "只读" : "自动放行", { high: false });
+                }
               }
             }
             if (msg.error) h.onError(friendlyError(msg.error));

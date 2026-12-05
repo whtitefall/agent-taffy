@@ -9,7 +9,9 @@ const executable = path.resolve(process.argv[2] || "release/win-unpacked/agent-t
 if (process.argv.includes("--wake")) assert.ok(process.argv[3] && process.argv[3] !== "--wake", "--wake requires a name-call WAV sample");
 const appRoot = path.join(path.dirname(executable), "resources", "app");
 for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "dist/stt/wake.js", "dist/stt/wake-input.js", "src/preload.cjs",
-  "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js", "prompts/taffy.md"]) {
+  "dist/memory.js", "dist/memory-tools.js", "dist/desktop/helper.js", "dist/desktop/server.js",
+  "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js",
+  "renderer/memory.html", "renderer/memory.js", "renderer/memory.css", "prompts/taffy.md"]) {
   assert.ok(fs.existsSync(path.join(appRoot, name)), `Missing packaged resource: ${name}`);
 }
 for (const name of ["key.txt", "config.json", ".env", "scripts", "docs", "tests", "pets"]) {
@@ -36,6 +38,22 @@ const probe = String.raw`
   const claude = packagedRequire.resolve('@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe');
   const version = execFileSync(claude, ['--version'], {encoding:'utf8', windowsHide:true, timeout:20000}).trim();
   const result = {electron:process.versions.electron, node:process.version, sdk:version, nativeSttLoaded:true};
+  const memoryModule = await import(pathToFileURL(path.join(root, 'dist/memory.js')).href);
+  const memoryTools = await import(pathToFileURL(path.join(root, 'dist/memory-tools.js')).href);
+  const desktopTools = await import(pathToFileURL(path.join(root, 'dist/desktop/server.js')).href);
+  const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agent-taffy-package-features-'));
+  try {
+    const store = new memoryModule.MemoryStore(path.join(temporary, 'memory.json'));
+    assert.ok(memoryTools.memoryTools(store).some(tool => tool.name === 'remember'));
+    assert.ok(memoryTools.createMemoryServer(store, () => false));
+    const backend = {request:async () => {throw new Error('Desktop input is disabled in package verification');}};
+    assert.ok(desktopTools.desktopTools(backend).some(tool => tool.name === 'screenshot'));
+    assert.ok(desktopTools.createDesktopServer(backend, {isEnabled:() => false}));
+    result.featureServersLoaded = true;
+  } finally {
+    fs.rmSync(path.join(temporary, 'memory.json'), {force:true});
+    fs.rmdirSync(temporary);
+  }
   if (process.env.TAFFY_PACKAGED_SAMPLE) {
     const wav = fs.readFileSync(process.env.TAFFY_PACKAGED_SAMPLE);
     assert.equal(wav.toString('ascii', 0, 4), 'RIFF');

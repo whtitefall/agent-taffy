@@ -1,5 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,6 +22,7 @@ export interface DesktopBackend {
  * 坐标一律是物理像素（进程开启了 DPI 感知）。
  */
 export const HELPER_SCRIPT = String.raw`
+param([string]$CancelFile)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::ASCII
 Add-Type -AssemblyName System.Drawing
@@ -41,6 +42,11 @@ using System.Threading;
 using System.Windows.Forms;
 
 public static class TaffyDesktop {
+  public static string CancelFile;
+  static void CheckCancelled() {
+    if (!string.IsNullOrEmpty(CancelFile) && File.Exists(CancelFile))
+      throw new OperationCanceledException("desktop action cancelled");
+  }
   [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X; public int Y; }
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   [StructLayout(LayoutKind.Sequential)] public struct MOUSEINPUT { public int dx; public int dy; public uint mouseData; public uint dwFlags; public uint time; public IntPtr dwExtraInfo; }
@@ -99,6 +105,7 @@ public static class TaffyDesktop {
   }
 
   static string Run(string[] a) {
+    CheckCancelled();
     switch (a[1]) {
       case "ping": return "";
       case "screens": return Screens();
@@ -175,6 +182,7 @@ public static class TaffyDesktop {
 
   // 先发一个绝对坐标的移动事件（有的程序只认输入事件），再用 SetCursorPos 精确落点
   static void Move(int x, int y) {
+    CheckCancelled();
     int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
     if (vw > 1 && vh > 1) {
       int nx = (int)Math.Round((x - vx) * 65535.0 / (vw - 1));
@@ -196,6 +204,7 @@ public static class TaffyDesktop {
     uint down, up;
     Buttons(b, out down, out up);
     for (int k = 0; k < count; k++) {
+      CheckCancelled();
       Send(MouseInput(down, 0, 0, 0), MouseInput(up, 0, 0, 0));
       if (k + 1 < count) Thread.Sleep(60);
     }
@@ -220,13 +229,14 @@ public static class TaffyDesktop {
 
   static void Scroll(int x, int y, int notchesUp, int notchesRight) {
     Move(x, y);
-    for (int k = 0; k < Math.Abs(notchesUp); k++) { Send(MouseInput(0x0800, notchesUp > 0 ? 120 : -120, 0, 0)); Thread.Sleep(20); }
-    for (int k = 0; k < Math.Abs(notchesRight); k++) { Send(MouseInput(0x1000, notchesRight > 0 ? 120 : -120, 0, 0)); Thread.Sleep(20); }
+    for (int k = 0; k < Math.Abs(notchesUp); k++) { CheckCancelled(); Send(MouseInput(0x0800, notchesUp > 0 ? 120 : -120, 0, 0)); Thread.Sleep(20); }
+    for (int k = 0; k < Math.Abs(notchesRight); k++) { CheckCancelled(); Send(MouseInput(0x1000, notchesRight > 0 ? 120 : -120, 0, 0)); Thread.Sleep(20); }
   }
 
   // 按 Unicode 逐字输入，不经过输入法，中文也能直接打
   static void TypeText(string s) {
     foreach (char c in s) {
+      CheckCancelled();
       if (c == '\r') continue;
       if (c == '\n') Send(KeyInput(0x0D, 0, 0), KeyInput(0x0D, 0, KEYUP));
       else if (c == '\t') Send(KeyInput(0x09, 0, 0), KeyInput(0x09, 0, KEYUP));
@@ -246,7 +256,7 @@ public static class TaffyDesktop {
     }
     int pressed = 0;
     try {
-      foreach (INPUT d in downs) { Send(d); pressed++; Thread.Sleep(15); }
+      foreach (INPUT d in downs) { CheckCancelled(); Send(d); pressed++; Thread.Sleep(15); }
     } finally {
       for (int k = pressed - 1; k >= 0; k--) {
         INPUT u = downs[k];
@@ -298,6 +308,7 @@ public static class TaffyDesktop {
 '@
 Add-Type -TypeDefinition $source -ReferencedAssemblies System.Drawing, System.Windows.Forms
 [TaffyDesktop]::Init()
+[TaffyDesktop]::CancelFile = $CancelFile
 [Console]::Out.WriteLine('ready')
 [Console]::Out.Flush()
 while ($true) {
@@ -320,46 +331,58 @@ export class DesktopHelper implements DesktopBackend {
   private ready: Promise<void> | null = null;
   private pending = new Map<number, Pending>();
   private nextId = 1;
+  private generation = 0;
+  private closed = false;
+  private cancelFile: string | null = null;
+  private rejectStart: ((error: Error) => void) | null = null;
+  private startTimer: NodeJS.Timeout | null = null;
 
-  constructor(private timeoutMs = 20_000) {}
+  // A process factory permits offline transport tests without starting PowerShell.
+  constructor(
+    private timeoutMs = 20_000,
+    private factory?: (cancelFile: string) => ChildProcessWithoutNullStreams,
+    private stopGraceMs = 250,
+  ) {}
 
   async request(cmd: string, ...args: (string | number)[]): Promise<string[]> {
-    if (process.platform !== "win32") throw new Error("看屏幕、操作鼠标键盘目前只支持 Windows");
+    if (this.closed) throw new Error("桌面控制已关闭");
+    if (process.platform !== "win32" && !this.factory) throw new Error("看屏幕、操作鼠标键盘目前只支持 Windows");
+    const generation = this.generation;
     await this.start();
+    if (this.closed || this.generation !== generation) throw new Error("桌面操作已取消");
     const proc = this.proc;
     if (!proc) throw new Error("桌面控制进程没有启动");
     const id = this.nextId++;
     return new Promise<string[]>((resolve, reject) => {
       const timer = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`桌面操作超时（${cmd}）`));
+        this.reset(new Error(`桌面操作超时（${cmd}）`), proc);
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      proc.stdin.write([id, cmd, ...args.map(String)].join("\t") + "\n");
+      proc.stdin.write([id, cmd, ...args.map(String)].join("\t") + "\n", (error) => {
+        if (error) this.reset(error, proc);
+      });
     });
   }
 
   private start(): Promise<void> {
     if (this.ready) return this.ready;
-    const script = path.join(os.tmpdir(), `agent-taffy-desktop-${createHash("sha1").update(HELPER_SCRIPT).digest("hex").slice(0, 10)}.ps1`);
-    // 带 BOM 写成 UTF-8，Windows PowerShell 才不会把中文注释当乱码
-    fs.writeFileSync(script, "﻿" + HELPER_SCRIPT, "utf8");
-    const proc = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script], {
-      windowsHide: true,
-    });
+    const cancelFile = path.join(os.tmpdir(), `agent-taffy-desktop-cancel-${randomUUID()}`);
+    const proc = this.factory ? this.factory(cancelFile) : this.spawn(cancelFile);
     this.proc = proc;
+    this.cancelFile = cancelFile;
     let stderr = "";
     proc.stderr.on("data", (d) => (stderr = (stderr + String(d)).slice(-2000)));
 
     this.ready = new Promise<void>((resolve, reject) => {
-      const startTimer = setTimeout(() => {
-        reject(new Error("桌面控制进程启动超时"));
-        this.kill();
-      }, 60_000);
+      this.rejectStart = reject;
+      this.startTimer = setTimeout(() => this.reset(new Error("桌面控制进程启动超时"), proc), 60_000);
       const lines = readline.createInterface({ input: proc.stdout });
       lines.on("line", (line) => {
+        if (this.proc !== proc) return;
         if (line === "ready") {
-          clearTimeout(startTimer);
+          if (this.startTimer) clearTimeout(this.startTimer);
+          this.startTimer = null;
+          this.rejectStart = null;
           resolve();
           return;
         }
@@ -371,31 +394,60 @@ export class DesktopHelper implements DesktopBackend {
         if (status === "ok") p.resolve(fields);
         else p.reject(new Error(Buffer.from(fields[0] ?? "", "base64").toString("utf8") || "桌面操作失败"));
       });
-      const fail = (err: Error) => {
-        clearTimeout(startTimer);
-        reject(err);
-        for (const p of this.pending.values()) {
-          clearTimeout(p.timer);
-          p.reject(err);
-        }
-        this.pending.clear();
-        if (this.proc === proc) {
-          this.proc = null;
-          this.ready = null; // 下次调用时重启
-        }
-      };
-      proc.on("error", (e) => fail(e));
-      proc.on("exit", (code) => fail(new Error(`桌面控制进程退出了（${code}）${stderr ? "：" + stderr.trim() : ""}`)));
+      const fail = (error: Error) => this.reset(error, proc);
+      proc.stdin.on("error", fail);
+      proc.on("error", fail);
+      proc.on("exit", (code) => {
+        lines.close();
+        fail(new Error(`桌面控制进程退出了（${code}）${stderr ? "：" + stderr.trim() : ""}`));
+      });
     });
     this.ready.catch(() => undefined);
     return this.ready;
   }
 
-  private kill(): void {
-    this.proc?.kill();
+  private spawn(cancelFile: string): ChildProcessWithoutNullStreams {
+    const script = path.join(os.tmpdir(), `agent-taffy-desktop-${createHash("sha1").update(HELPER_SCRIPT).digest("hex").slice(0, 10)}.ps1`);
+    // 带 BOM 写成 UTF-8，Windows PowerShell 才不会把中文注释当乱码
+    fs.writeFileSync(script, "﻿" + HELPER_SCRIPT, "utf8");
+    return spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-CancelFile", cancelFile], {
+      windowsHide: true,
+    });
+  }
+
+  private reset(error: Error, expected = this.proc): void {
+    if (expected !== this.proc) return; // A retired process must not cancel its replacement.
+    const proc = this.proc;
+    const cancelFile = this.cancelFile;
+    this.generation++;
+    this.proc = null;
+    this.ready = null;
+    this.cancelFile = null;
+    if (this.startTimer) clearTimeout(this.startTimer);
+    this.startTimer = null;
+    this.rejectStart?.(error);
+    this.rejectStart = null;
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer);
+      p.reject(error);
+    }
+    this.pending.clear();
+    if (!proc) return;
+    // Let C# notice cancellation and run its finally blocks (release held keys or
+    // mouse buttons) before terminating. No further commands go to this process.
+    try { if (cancelFile) fs.writeFileSync(cancelFile, "cancel", "utf8"); } catch {}
+    const cleanup = () => { try { if (cancelFile) fs.rmSync(cancelFile, { force: true }); } catch {} };
+    const timer = setTimeout(() => { proc.kill(); cleanup(); }, this.stopGraceMs);
+    timer.unref();
+    proc.once("exit", () => { clearTimeout(timer); cleanup(); });
+  }
+
+  cancel(): void {
+    this.reset(new Error("桌面操作已取消"));
   }
 
   dispose(): void {
-    this.kill();
+    this.closed = true;
+    this.reset(new Error("桌面控制已关闭"));
   }
 }

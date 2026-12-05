@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import { PassThrough, Writable } from "node:stream";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { encodeCombo, parseCombo } from "../dist/desktop/keys.js";
 import { fitView, parseScreens, regionToPhysical, toPhysical, toView } from "../dist/desktop/geometry.js";
 import { desktopTools, DESKTOP_READONLY_TOOLS } from "../dist/desktop/server.js";
-import { HELPER_SCRIPT } from "../dist/desktop/helper.js";
+import { DesktopHelper, HELPER_SCRIPT } from "../dist/desktop/helper.js";
 
 test("combos put modifiers first and mark extended keys", () => {
   assert.equal(encodeCombo(parseCombo("ctrl+c")), "17:0,67:0");
@@ -117,6 +121,11 @@ test("her own click into the corner does not count as an emergency stop", async 
   assert.equal(stopped, 0);
 });
 
+test("negative coordinates on another monitor are not the primary screen's stop corner", async () => {
+  const t = byName(desktopTools(fakeBackend({ cursor: [-100, -100] })));
+  assert.equal((await t.press_keys.handler({ keys: "enter" }, {})).isError, undefined);
+});
+
 test("window list shows ids, programs and titles", async () => {
   const t = byName(desktopTools(fakeBackend()));
   const r = await t.list_windows.handler({}, {});
@@ -133,4 +142,108 @@ test("the PowerShell helper survives being embedded in a template string", () =>
   assert.match(HELPER_SCRIPT, /line\.Split\('\\t'\)/);
   assert.match(HELPER_SCRIPT, /if \(c == '\\n'\)/);
   assert.equal((HELPER_SCRIPT.match(/^'@$/gm) ?? []).length, 1);
+});
+
+test("long typing is bounded and preserves Unicode across chunks", async () => {
+  const b = fakeBackend();
+  const t = byName(desktopTools(b));
+  const value = "你好🙂".repeat(151);
+  const result = await t.type_text.handler({ text: value }, {});
+  assert.equal(result.isError, undefined);
+  const chunks = b.calls.filter(([command]) => command === "type").map(([, data]) => Buffer.from(data, "base64").toString("utf8"));
+  assert.equal(chunks.length, 3);
+  assert.equal(chunks.join(""), value);
+  assert.ok(chunks.every((part) => [...part].length <= 200));
+});
+
+test("disabling control stops remaining typing chunks and stale read tools", async () => {
+  const b = fakeBackend();
+  const request = b.request.bind(b);
+  let enabled = true;
+  b.request = async (command, ...args) => {
+    const result = await request(command, ...args);
+    if (command === "type") enabled = false;
+    return result;
+  };
+  const t = byName(desktopTools(b, { isEnabled: () => enabled }));
+  const result = await t.type_text.handler({ text: "字".repeat(450) }, {});
+  assert.equal(result.isError, true);
+  assert.equal(b.calls.filter(([command]) => command === "type").length, 1);
+  const before = b.calls.length;
+  assert.equal((await t.screenshot.handler({}, {})).isError, true);
+  assert.equal((await t.list_windows.handler({}, {})).isError, true);
+  assert.equal(b.calls.length, before, "disabled servers cannot start another helper request");
+});
+
+// These streams simulate PowerShell's line protocol. No helper is launched and
+// no screenshot, cursor movement or keyboard event is sent by these tests.
+function processFactory({ ready = true, answer = false } = {}) {
+  const processes = [];
+  const factory = (cancelFile) => {
+    const proc = new EventEmitter();
+    Object.assign(proc, { stdout: new PassThrough(), stderr: new PassThrough(), commands: [], kills: 0, cancelFile });
+    proc.stdin = new Writable({ write(chunk, _encoding, callback) {
+      const line = String(chunk).trim();
+      proc.commands.push(line);
+      callback();
+      if (proc.answer) queueMicrotask(() => proc.stdout.write(`${line.split("\t")[0]}\tok\tack\n`));
+    } });
+    proc.answer = answer;
+    proc.kill = () => { proc.kills++; proc.emit("exit", 0); return true; };
+    processes.push(proc);
+    if (ready) queueMicrotask(() => proc.stdout.write("ready\n"));
+    return proc;
+  };
+  return { factory, processes };
+}
+
+test("cancel rejects startup waiters and a later request starts a fresh helper", async () => {
+  const transport = processFactory({ ready: false, answer: true });
+  const helper = new DesktopHelper(1000, transport.factory, 0);
+  const pending = helper.request("ping");
+  const rejected = assert.rejects(pending, /已取消/);
+  helper.cancel();
+  await rejected;
+  const old = transport.processes[0];
+  assert.equal(fs.existsSync(old.cancelFile), true, "C# gets a cooperative cancellation marker");
+  await delay(10);
+  assert.equal(old.kills, 1);
+  assert.equal(fs.existsSync(old.cancelFile), false);
+  const next = helper.request("ping");
+  transport.processes[1].stdout.write("ready\n");
+  assert.deepEqual(await next, ["ack"]);
+  helper.dispose();
+  await delay(10);
+});
+
+test("a request timeout rejects the whole helper queue and ignores its late exit", async () => {
+  const transport = processFactory();
+  const helper = new DesktopHelper(25, transport.factory, 0);
+  await Promise.all([
+    assert.rejects(helper.request("type", "example"), /操作超时/),
+    assert.rejects(helper.request("keys", "17:0"), /操作超时/),
+  ]);
+  await delay(10);
+  const old = transport.processes[0];
+  assert.equal(old.kills, 1);
+  const next = helper.request("ping");
+  transport.processes[1].answer = true;
+  old.emit("exit", 1);
+  assert.deepEqual(await next, ["ack"], "retired process events cannot cancel the replacement");
+  helper.dispose();
+  await delay(10);
+});
+
+test("stdin errors reject active work and disposing permanently forbids restart", async () => {
+  const transport = processFactory();
+  const helper = new DesktopHelper(1000, transport.factory, 0);
+  const pending = helper.request("ping");
+  const rejected = assert.rejects(pending, /pipe closed/);
+  await delay(1);
+  transport.processes[0].stdin.emit("error", new Error("pipe closed"));
+  await rejected;
+  helper.dispose();
+  await assert.rejects(helper.request("ping"), /已关闭/);
+  assert.equal(transport.processes.length, 1);
+  await delay(10);
 });

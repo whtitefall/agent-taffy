@@ -14,17 +14,19 @@ export interface Risk {
 const NO_RISK: Risk = { high: false };
 
 /** 命令开头或分隔符之后的位置，避免把单词中间的字母当成命令 */
-const CMD = String.raw`(?:^|[\s;&|(\x60{]|\$\()`;
+const CMD = String.raw`(?:^|[\s;&|(\x60{'"]|\$\()`;
 
 const RISKY_COMMANDS: Array<[RegExp, string]> = [
   // 删除
-  [new RegExp(CMD + String.raw`(?:sudo\s+)?(?:rm|rmdir|unlink|shred)(?:\.exe)?(?=\s|$)`, "i"), "删除文件"],
-  [new RegExp(CMD + String.raw`(?:del|erase|rd)(?=\s|$)`, "i"), "删除文件"],
+  [new RegExp(CMD + String.raw`(?:sudo\s+)?(?:rm|rmdir|unlink|shred)(?:\.exe)?(?=\s|['"]|$)`, "i"), "删除文件"],
+  [new RegExp(CMD + String.raw`(?:del|erase|rd)(?=\s|['"]|$)`, "i"), "删除文件"],
   [/\b(?:Remove-Item|Clear-RecycleBin|Clear-Content)\b/i, "删除文件"],
   [new RegExp(CMD + String.raw`(?:ri|rni)\s`, "i"), "删除文件"],
   [/\bfind\b[^\n]*\s-delete\b/i, "删除文件"],
   [/\[(?:System\.)?IO\.(?:File|Directory)\]::Delete/i, "删除文件"],
-  [/\bgit\s+(?:clean\s+-\w*f|reset\s+--hard|push\b[^\n]*(?:--force\b|\s-f\b)|branch\s+-D\b|stash\s+(?:drop|clear)\b)/i, "删除改动或强制覆盖 Git 历史"],
+  [/\bgit\s+(?:clean\s+-\w*f|reset\s+--hard|push\b[^\n]*(?:--force\b|\s-f\b)|stash\s+(?:drop|clear)\b)/i, "删除改动或强制覆盖 Git 历史"],
+  // Git 的 -D 强制删分支，-d 只允许删已合并分支；选项大小写不能一起忽略。
+  [/\b[gG][iI][tT](?:\.[eE][xX][eE])?\s+branch\s+-D\b/, "删除改动或强制覆盖 Git 历史"],
   [/\b(?:format(?:\.com)?\s+[a-z]:|diskpart|mkfs|cipher\s+\/w)|\bdd\s+if=/i, "格式化或擦除磁盘"],
   // 系统设置
   [/\breg(?:\.exe)?\s+(?:add|delete|import|load|unload|restore|copy)\b|\bregedit\b/i, "修改注册表"],

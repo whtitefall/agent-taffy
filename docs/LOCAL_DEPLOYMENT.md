@@ -118,6 +118,10 @@ npm run start:local
 
 首次人工验收时，应确认麦克风能录到用户的声音、识别文字符合实际、能收到 Claude 回复且扬声器正常播放。自动检查不会采集真实麦克风或调用 Claude。
 
+信任模式、风险确认、长期记忆和 Windows 桌面控制默认开启，已有配置中的明确选择会保留。右键菜单可切换信任模式、记忆和桌面控制；`confirmRisky` 由配置控制。风险识别使用常见命令规则，日志记录工具请求及放行结果。桌面控制关闭或任务取消时会终止辅助进程中的当前操作。
+
+长期记忆保存在 `%APPDATA%\agent-taffy\memory.json`，会作为后续 Claude 对话的提示词发送；关闭后不再提供新对话记忆或允许自动改写，已有文件保留。右键“塔菲的记忆”可管理，清空全部需要确认。桌面截图仅在工具被调用时采集并发送 Claude。`npm test` 的桌面测试使用模拟后端，不操作真实鼠标键盘；新增功能的真实聊天验收需在准备好的测试窗口中进行。
+
 ## 双击启动的 Windows 安装版
 
 ```powershell
@@ -194,6 +198,8 @@ npm.cmd run voice:check -- --file "D:\audio\speech.wav" --expect "这段录音�
 | 服务日志 | `%LOCALAPPDATA%\agent-taffy\tts\server.stdout.log`、`server.stderr.log` |
 | 启动 PID 记录 | `%LOCALAPPDATA%\agent-taffy\tts\server.pid` |
 | 桌宠配置 | `%APPDATA%\agent-taffy\config.json` |
+| 长期记忆 | `%APPDATA%\agent-taffy\memory.json` |
+| 工具请求日志 | `%APPDATA%\agent-taffy\actions.log`（旧日志 `actions.old.log`） |
 | SenseVoice | `%APPDATA%\agent-taffy\models\sensevoice-zh-en-ja-ko-yue-2024-07-17` |
 | 测试音频 | `%TEMP%\agent-taffy-voice-*\speech.wav` |
 

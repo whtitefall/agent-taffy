@@ -19,35 +19,40 @@ function reply(r: MemoryResult, verb: string) {
 }
 
 /** 每轮对话新建一个（SDK 的 MCP 服务实例不能跨 query 复用） */
-export function createMemoryServer(store: MemoryStore) {
-  return createSdkMcpServer({ name: MEMORY_SERVER, version: "1.0.0", tools: memoryTools(store) });
+export function createMemoryServer(store: MemoryStore, isEnabled: () => boolean = () => true) {
+  return createSdkMcpServer({ name: MEMORY_SERVER, version: "1.0.0", tools: memoryTools(store, isEnabled) });
 }
 
-export function memoryTools(store: MemoryStore) {
+export function memoryTools(store: MemoryStore, isEnabled: () => boolean = () => true) {
+  // An in-flight query can retain its tools after the user switches memory off.
+  // Read the current setting on every invocation, before touching the store.
+  const run = (action: () => MemoryResult, verb: string) => isEnabled()
+    ? reply(action(), verb)
+    : { content: [{ type: "text" as const, text: "长期记忆已关闭，未修改任何记忆。" }], isError: true };
   return [
       tool(
         "remember",
         `把以后用得上的事记进长期记忆，下次打开塔菲还记得。一条只记一件事，用第三人称简短写清楚（不超过 ${MAX_TEXT} 字），比如“主人的项目都放在 D:\\code”。不要记密码、验证码、密钥之类的敏感信息。`,
         { kind, text: z.string().describe("要记住的内容") },
-        async (a) => reply(store.add(a.kind, a.text), "记住了"),
+        async (a) => run(() => store.add(a.kind, a.text), "记住了"),
       ),
       tool(
         "update_memory",
         "修改一条已有的记忆（信息变了、记错了，或者要换分类）。",
         { id, text: z.string().optional().describe("新内容"), kind: kind.optional() },
-        async (a) => reply(store.update(a.id, { text: a.text, kind: a.kind }), "改好了"),
+        async (a) => run(() => store.update(a.id, { text: a.text, kind: a.kind }), "改好了"),
       ),
       tool(
         "forget",
         "删掉一条记忆（主人让你忘掉，或者已经没用了）。",
         { id },
-        async (a) => reply(store.remove(a.id), "忘掉了"),
+        async (a) => run(() => store.remove(a.id), "忘掉了"),
       ),
       tool(
         "complete_todo",
         "把一条待办标成已完成（done=false 时恢复成未完成）。",
         { id, done: z.boolean().optional() },
-        async (a) => reply(store.complete(a.id, a.done ?? true), a.done === false ? "恢复成未完成" : "完成了"),
+        async (a) => run(() => store.complete(a.id, a.done ?? true), a.done === false ? "恢复成未完成" : "完成了"),
       ),
   ];
 }

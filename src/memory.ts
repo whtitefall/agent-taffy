@@ -93,16 +93,21 @@ export class MemoryStore {
   update(id: unknown, changes: { text?: unknown; kind?: unknown }): MemoryResult {
     const e = this.find(id);
     if (!e) return { ok: false, error: `没有编号为 ${String(id)} 的记忆` };
+    // Validate the complete update before changing the stored entry.
+    let text: string | undefined;
     if (changes.text !== undefined) {
-      const t = cleanText(changes.text);
-      if (!t) return { ok: false, error: "新内容是空的" };
-      e.text = t;
+      text = cleanText(changes.text);
+      if (!text) return { ok: false, error: "新内容是空的" };
     }
+    let kind: MemoryKind | null | undefined;
     if (changes.kind !== undefined) {
-      const k = asKind(changes.kind);
-      if (!k) return { ok: false, error: `分类只能是 ${MEMORY_KINDS.join(" / ")}` };
-      e.kind = k;
-      if (k !== "todo") delete e.doneAt;
+      kind = asKind(changes.kind);
+      if (!kind) return { ok: false, error: `分类只能是 ${MEMORY_KINDS.join(" / ")}` };
+    }
+    if (text !== undefined) e.text = text;
+    if (kind !== undefined && kind !== null) {
+      e.kind = kind;
+      if (kind !== "todo") delete e.doneAt;
     }
     e.updatedAt = this.now().toISOString();
     this.commit();
