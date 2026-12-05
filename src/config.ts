@@ -35,6 +35,11 @@ export interface AppConfig {
    * 默认 true；改成 false 则信任模式下全部直接执行（不推荐）。所有操作都会记进操作日志。
    */
   confirmRisky: boolean;
+  /**
+   * 长期记忆：塔菲把主人的习惯、常用路径、待办等记在 userData\memory.json，下次打开还记得。
+   * 关掉后不再读取也不再记新的（已有的记忆文件保留，可在托盘菜单“塔菲的记忆”里查看或清空）。
+   */
+  memory: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -50,6 +55,7 @@ const DEFAULTS: AppConfig = {
   stt: DEFAULT_STT,
   trustMode: true,
   confirmRisky: true,
+  memory: true,
 };
 
 export function configPath(): string {

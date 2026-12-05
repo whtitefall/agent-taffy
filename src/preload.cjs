@@ -35,4 +35,16 @@ contextBridge.exposeInMainWorld("taffy", {
   onAudio: on("tts:play"),
   onAudioStop: on("tts:stop"),
   onAudioStatus: on("tts:status"),
+  // 长期记忆（记忆窗口用）
+  memory: {
+    list: () => ipcRenderer.invoke("memory:list"),
+    add: (kind, text) => ipcRenderer.invoke("memory:add", kind, text),
+    update: (id, text) => ipcRenderer.invoke("memory:update", id, text),
+    complete: (id, done) => ipcRenderer.invoke("memory:complete", id, done),
+    remove: (id) => ipcRenderer.invoke("memory:remove", id),
+    clear: () => ipcRenderer.invoke("memory:clear"),
+    setEnabled: (on) => ipcRenderer.invoke("memory:set-enabled", on),
+    openFolder: () => ipcRenderer.invoke("memory:open-folder"),
+    onChange: on("memory:changed"),
+  },
 });

@@ -1,10 +1,12 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, type NativeImage } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, type IpcMainInvokeEvent, nativeImage, screen, session, shell, Tray, type NativeImage } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
 import { ActionLog } from "./safety.js";
+import { MemoryStore } from "./memory.js";
+import { MEMORY_SERVER } from "./memory-tools.js";
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
 import { DEFAULT_STT_COMMON, LISTEN_MODES, type ListenMode } from "./stt/config.js";
 import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
@@ -19,6 +21,8 @@ const WIN_W = 380;
 const WIN_H = 460;
 
 let win: BrowserWindow | null = null;
+let memoryWin: BrowserWindow | null = null;
+let memory: MemoryStore;
 let tray: Tray | null = null;
 let cfg: AppConfig;
 let agent: TaffyAgent;
@@ -155,6 +159,15 @@ function buildTrayMenu() {
     },
     { label: "开始新对话", click: () => newConversation() },
     { label: "信任塔菲（操作不再弹窗确认）", type: "checkbox", checked: cfg.trustMode, click: (item) => setTrustMode(item.checked) },
+    {
+      label: "塔菲的记忆",
+      submenu: [
+        { label: `查看和管理记忆（${memory.size} 条）…`, click: () => openMemoryWindow() },
+        { label: "长期记忆", type: "checkbox", checked: cfg.memory !== false, click: (item) => setMemoryEnabled(item.checked) },
+        { type: "separator" },
+        { label: "清空所有记忆…", enabled: memory.size > 0, click: () => void confirmClearMemory() },
+      ],
+    },
     { type: "separator" },
     { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
     { label: "重新加载语音设置", click: () => reloadVoice() },
@@ -188,6 +201,68 @@ function openActionLog() {
   void shell.openPath(actionLog.file);
 }
 
+// ---------------- 长期记忆 ----------------
+
+function setMemoryEnabled(on: boolean) {
+  if ((cfg.memory !== false) === on) return;
+  cfg.memory = on;
+  saveConfig(cfg);
+  refreshTrayMenu();
+  memoryWin?.webContents.send("memory:changed");
+  send(
+    "bubble:note",
+    on ? "长期记忆已打开：本小姐会记住主人的习惯和待办" : "长期记忆已关闭：已有的记忆先收起来，不会再记新的",
+  );
+}
+
+async function confirmClearMemory() {
+  if (!memory.size) return;
+  const parent = memoryWin && !memoryWin.isDestroyed() ? memoryWin : undefined;
+  const opts = {
+    type: "warning" as const,
+    buttons: ["清空", "取消"],
+    defaultId: 1,
+    cancelId: 1,
+    title: "清空塔菲的记忆",
+    message: `要让塔菲忘掉全部 ${memory.size} 条记忆吗？`,
+    detail: "清空后无法恢复。",
+  };
+  const { response } = parent ? await dialog.showMessageBox(parent, opts) : await dialog.showMessageBox(opts);
+  if (response !== 0) return;
+  memory.clear();
+  send("bubble:note", "记忆清空了……本小姐是谁？这是哪？");
+}
+
+function openMemoryWindow() {
+  if (memoryWin && !memoryWin.isDestroyed()) {
+    memoryWin.show();
+    memoryWin.focus();
+    return;
+  }
+  memoryWin = new BrowserWindow({
+    width: 460,
+    height: 600,
+    minWidth: 360,
+    minHeight: 360,
+    title: "塔菲的记忆",
+    autoHideMenuBar: true,
+    backgroundColor: "#fff8fb",
+    webPreferences: {
+      preload: path.join(ROOT, "src", "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  memoryWin.setMenu(null);
+  memoryWin.on("closed", () => (memoryWin = null));
+  memoryWin.loadFile(path.join(ROOT, "renderer", "memory.html"));
+}
+
+function memorySnapshot() {
+  return { entries: memory.list(), enabled: cfg.memory !== false, file: memory.file };
+}
+
 function newConversation() {
   conversationVersion++;
   stopSpeech();
@@ -200,6 +275,13 @@ function newConversation() {
 }
 
 function describeTool(name: string, input: Record<string, unknown>): string {
+  const memoryTool = name.startsWith(`mcp__${MEMORY_SERVER}__`) ? name.slice(MEMORY_SERVER.length + 7) : "";
+  if (memoryTool) {
+    const text = typeof input.text === "string" ? input.text.slice(0, 120) : "";
+    const ref = typeof input.id === "string" ? input.id : "";
+    const labels: Record<string, string> = { remember: "记下来", update_memory: "改记忆", forget: "忘掉", complete_todo: "完成待办" };
+    return `${labels[memoryTool] ?? memoryTool}：${text || ref}`;
+  }
   const pick = (k: string) => (typeof input[k] === "string" ? String(input[k]) : "");
   const detail = pick("command") || pick("file_path") || pick("url") || pick("query") || pick("pattern");
   return detail ? `${name}: ${detail.slice(0, 300)}` : name;
@@ -386,6 +468,22 @@ function registerIpc() {
     }
   });
 
+  // 记忆窗口（和桌宠窗口）读写塔菲的记忆
+  const fromOurWindows = (e: IpcMainInvokeEvent) =>
+    e.sender === win?.webContents || (memoryWin !== null && !memoryWin.isDestroyed() && e.sender === memoryWin.webContents);
+  const memoryCall = (fn: (...args: unknown[]) => unknown) => (e: IpcMainInvokeEvent, ...args: unknown[]) => {
+    if (!fromOurWindows(e)) return { ok: false, error: "不允许" };
+    return fn(...args);
+  };
+  ipcMain.handle("memory:list", memoryCall(() => memorySnapshot()));
+  ipcMain.handle("memory:add", memoryCall((kind, text) => memory.add(kind, text)));
+  ipcMain.handle("memory:update", memoryCall((id, text) => memory.update(id, { text })));
+  ipcMain.handle("memory:complete", memoryCall((id, done) => memory.complete(id, done !== false)));
+  ipcMain.handle("memory:remove", memoryCall((id) => memory.remove(id)));
+  ipcMain.handle("memory:clear", memoryCall(() => confirmClearMemory()));
+  ipcMain.handle("memory:set-enabled", memoryCall((on) => setMemoryEnabled(on === true)));
+  ipcMain.handle("memory:open-folder", memoryCall(() => shell.showItemInFolder(memory.file)));
+
   // 免按键说话时喊了她：藏起来的话先出来（不抢键盘焦点）
   ipcMain.on("pet:show", (e) => {
     if (!win || e.sender !== win.webContents || win.isVisible()) return;
@@ -505,7 +603,12 @@ app.whenReady().then(() => {
   cfg = loadConfig();
   actionLog = new ActionLog(path.join(app.getPath("userData"), "actions.log"));
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
-  agent = new TaffyAgent(cfg, persona);
+  memory = new MemoryStore(path.join(app.getPath("userData"), "memory.json"));
+  memory.onChange(() => {
+    refreshTrayMenu();
+    if (memoryWin && !memoryWin.isDestroyed()) memoryWin.webContents.send("memory:changed");
+  });
+  agent = new TaffyAgent(cfg, persona, memory);
   setupTts();
   setupStt();
 
