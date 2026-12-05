@@ -10,6 +10,7 @@ const voiceLine = document.getElementById("voice-line");
 const inputRow = document.getElementById("input-row");
 const input = document.getElementById("input");
 const stopBtn = document.getElementById("stop");
+const closeBtn = document.getElementById("bubble-close");
 
 let anims = {};
 let cell = { w: 192, h: 208 };
@@ -141,28 +142,71 @@ window.addEventListener("mouseup", () => {
   down = null;
 });
 canvas.addEventListener("dblclick", () => setState("waving"));
+// 右键点塔菲：弹出菜单（隐藏、退出等，和托盘图标的菜单一样）
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  api.showMenu();
+});
 
 // ---------- 气泡 ----------
+// 说完几秒后自动收起；鼠标停在气泡上、正在输入、塔菲还在忙或还在说话时先不收。右上角 × 随时关掉。
 let hideTimer = null;
+let readUntil = 0; // 按回复长度估计的阅读时间，朗读完也至少留到这时
+let inputOpenedAt = 0; // 刚点开输入框时多给一会儿开口的时间
+let quiet = false; // 点了 ×：这一轮剩下的回复不再弹出来，也不朗读；下次和她说话时恢复
+const AFTER_SPEECH_MS = 4000;
+const INPUT_GRACE_MS = 20000;
+
 function showBubble() {
   bubble.classList.remove("hidden");
   clearTimeout(hideTimer);
 }
-function autoHide(ms = 25000) {
+function hideBubble() {
+  clearTimeout(hideTimer);
+  bubble.classList.add("hidden");
+  inputRow.classList.add("hidden");
+  input.blur?.();
+}
+function bubbleInUse() {
+  const typing = !inputRow.classList.contains("hidden") &&
+    (input.value.trim() !== "" || Date.now() - inputOpenedAt < INPUT_GRACE_MS);
+  return busy || voiceInputActive() || generatingSpeech || playingSpeech || typing || bubble.matches(":hover");
+}
+function autoHide(ms = 8000) {
   clearTimeout(hideTimer);
   hideTimer = setTimeout(() => {
-    if (busy || voiceInputActive() || generatingSpeech || playingSpeech || !inputRow.classList.contains("hidden") || bubble.matches(":hover")) return autoHide(5000);
-    bubble.classList.add("hidden");
+    if (bubble.classList.contains("hidden")) return;
+    if (bubbleInUse()) return autoHide(1500);
+    hideBubble();
   }, ms);
 }
-function setBubbleText(t) {
+/** 按字数估计读完要多久：最少 6 秒，最多 15 秒 */
+function readingTime(text) {
+  return Math.min(15000, Math.max(6000, 3000 + (text || "").length * 80));
+}
+function setBubbleText(t, { show = true } = {}) {
   bubbleText.textContent = t;
   bubbleText.scrollTop = bubbleText.scrollHeight;
-  showBubble();
+  if (show) showBubble();
 }
+bubble.addEventListener("mouseleave", () => {
+  if (!bubble.classList.contains("hidden") && !bubbleInUse()) autoHide(3000);
+});
+closeBtn.addEventListener("click", () => {
+  quiet = true;
+  cancelVoiceInput(false);
+  stopAudio();
+  api.stopSpeech();
+  generatingSpeech = false;
+  voiceLine.classList.add("hidden");
+  hideBubble();
+});
 
 function openInput() {
+  quiet = false;
+  inputOpenedAt = Date.now();
   showBubble();
+  autoHide(INPUT_GRACE_MS);
   inputRow.classList.remove("hidden");
   api.setIgnoreMouse(false);
   ignoring = false;
@@ -170,8 +214,8 @@ function openInput() {
 }
 function closeInput() {
   inputRow.classList.add("hidden");
-  if (!bubbleText.textContent && toolLine.classList.contains("hidden") && voiceLine.classList.contains("hidden")) bubble.classList.add("hidden");
-  else autoHide();
+  if (!bubbleText.textContent && toolLine.classList.contains("hidden") && voiceLine.classList.contains("hidden")) hideBubble();
+  else autoHide(4000);
 }
 function toggleInput() {
   inputRow.classList.contains("hidden") ? openInput() : closeInput();
@@ -187,6 +231,8 @@ function sendText(text, { voice = false } = {}) {
     return true;
   }
   busy = true;
+  quiet = false;
+  inputOpenedAt = 0;
   updateStopButton();
   setBubbleText("");
   toolLine.classList.add("hidden");
@@ -213,32 +259,35 @@ function finishTurn() {
   busy = false;
   updateStopButton();
   toolLine.classList.add("hidden");
-  autoHide();
+  const wait = readingTime(bubbleText.textContent);
+  readUntil = Date.now() + wait;
+  autoHide(wait);
 }
 
 api.onState((s) => setState(s));
 api.onDelta((d) => {
   bubbleText.textContent += d;
   bubbleText.scrollTop = bubbleText.scrollHeight;
-  showBubble();
+  if (!quiet) showBubble();
 });
 api.onTool((desc) => {
   toolLine.textContent = "🔧 " + desc;
   toolLine.classList.remove("note");
   toolLine.classList.remove("hidden");
-  showBubble();
+  if (!quiet) showBubble();
 });
 api.onDone((full) => {
-  if (!bubbleText.textContent && full) setBubbleText(full);
+  if (!bubbleText.textContent && full) setBubbleText(full, { show: !quiet });
   finishTurn();
   setState("jumping", { thenState: "idle" });
 });
 api.onError((msg) => {
-  setBubbleText((bubbleText.textContent ? bubbleText.textContent + "\n" : "") + msg);
+  setBubbleText((bubbleText.textContent ? bubbleText.textContent + "\n" : "") + msg, { show: !quiet });
   finishTurn();
   setState("failed", { thenState: "idle" });
 });
 api.onBubble((t) => {
+  quiet = false;
   cancelVoiceInput(false);
   stopAudio();
   generatingSpeech = false;
@@ -247,7 +296,8 @@ api.onBubble((t) => {
   finishTurn();
   setHeard("");
   setBubbleText(t);
-  autoHide();
+  readUntil = Date.now() + readingTime(t);
+  autoHide(readingTime(t));
 });
 api.onOpenInput(() => openInput());
 
@@ -280,6 +330,11 @@ function stopAudio() {
 api.onAudioStop(stopAudio);
 api.onAudioStatus((message) => {
   if (voiceInputActive()) message = null;
+  if (quiet && message) {
+    // 主人关掉了气泡：这一轮不朗读，顺便取消还在生成的语音
+    if (message === "正在生成语音…") api.stopSpeech();
+    message = null;
+  }
   generatingSpeech = message === "正在生成语音…";
   updateStopButton();
   voiceLine.textContent = message || "";
@@ -290,8 +345,8 @@ api.onAudioStatus((message) => {
   }
 });
 api.onAudio(({ b64, mime }) => {
-  // 正在录音或识别时不播放（会被录进去），这句旧回复就不读了
-  if (voiceInputActive()) return;
+  // 正在录音或识别时不播放（会被录进去），主人关掉了气泡也不读
+  if (voiceInputActive() || quiet) return;
   stopAudio();
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
@@ -300,7 +355,10 @@ api.onAudio(({ b64, mime }) => {
   updateStopButton();
   const audio = currentAudio;
   audio.addEventListener("ended", () => {
-    if (currentAudio === audio) stopAudio();
+    if (currentAudio !== audio) return;
+    stopAudio();
+    // 读完再留几秒（长回复按阅读时间）就收起气泡
+    if (!bubble.classList.contains("hidden")) autoHide(Math.max(AFTER_SPEECH_MS, readUntil - Date.now()));
   }, { once: true });
   audio.play().catch((error) => {
     if (currentAudio !== audio) return;
@@ -380,6 +438,7 @@ async function startListening() {
   if (voiceInputActive()) return;
   if (!voiceCfg.enabled) return showNote("语音输入已关闭（配置里 stt.provider 为 none）");
   if (busy) return showNote("塔菲还在忙上一件事，等她说完再叫她吧");
+  quiet = false;
   const version = ++voiceVersion;
   startingListening = true;
   stopAudio(); // 别把塔菲自己的声音录进去
@@ -562,6 +621,74 @@ window.addEventListener("beforeunload", () => {
   stopAudio();
 });
 
+// ---------- 托盘图标 ----------
+// 主进程的 nativeImage 读不了 webp，这里用画布截出待机第一帧的上半身（头最好认），
+// 缩成托盘需要的几种尺寸（16 像素对应 100% 缩放）的 PNG 交给主进程。
+async function sendTrayIcon(img) {
+  try {
+    const frame = document.createElement("canvas");
+    frame.width = cell.w;
+    frame.height = cell.h;
+    const fctx = frame.getContext("2d", { willReadFrequently: true });
+    fctx.drawImage(img, 0, 0, cell.w, cell.h, 0, 0, cell.w, cell.h);
+    const box = opaqueBox(fctx.getImageData(0, 0, cell.w, cell.h));
+    if (!box) return;
+    const side = Math.min(box.w, box.h);
+    const crop = { x: box.x + (box.w - side) / 2, y: box.y, side };
+    const images = [];
+    for (const size of [16, 20, 24, 32, 48]) {
+      const icon = scaledSquare(frame, crop, size);
+      const blob = await new Promise((done) => icon.toBlob(done, "image/png"));
+      if (blob) images.push({ size, png: await blob.arrayBuffer() });
+    }
+    if (images.length) api.setTrayIcon(images);
+  } catch (error) {
+    console.warn("[tray] 生成托盘图标失败", error);
+  }
+}
+
+/** 不透明像素的外框 */
+function opaqueBox({ data, width, height }) {
+  let minX = width, minY = height, maxX = -1, maxY = -1;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (data[(y * width + x) * 4 + 3] > 24) {
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return maxX < 0 ? null : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+}
+
+/** 把正方形区域缩到 size 像素：每次缩一半，小图也不糊 */
+function scaledSquare(source, crop, size) {
+  let src = source;
+  let { x, y, side } = crop;
+  while (side / 2 >= size * 2) {
+    const half = Math.round(side / 2);
+    const step = document.createElement("canvas");
+    step.width = half;
+    step.height = half;
+    const g = step.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(src, x, y, side, side, 0, 0, half, half);
+    src = step;
+    x = 0;
+    y = 0;
+    side = half;
+  }
+  const out = document.createElement("canvas");
+  out.width = size;
+  out.height = size;
+  const g = out.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(src, x, y, side, side, 0, 0, size, size);
+  return out;
+}
+
 // ---------- 启动 ----------
 (async () => {
   const info = await api.getPet();
@@ -575,6 +702,7 @@ window.addEventListener("beforeunload", () => {
     img.src = info.pet.sheet;
     await img.decode();
     sheet = img;
+    void sendTrayIcon(img);
     setState("waving", { thenState: "idle" });
     setBubbleText("哼哼，王牌塔菲驾到！点我就可以和本小姐说话哦～");
     autoHide(8000);

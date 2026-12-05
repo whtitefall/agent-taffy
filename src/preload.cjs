@@ -17,6 +17,8 @@ contextBridge.exposeInMainWorld("taffy", {
   cancel: () => ipcRenderer.send("agent:cancel"),
   stopSpeech: () => ipcRenderer.send("tts:stop-request"),
   newConversation: () => ipcRenderer.send("agent:new"),
+  showMenu: () => ipcRenderer.send("pet:menu"),
+  setTrayIcon: (images) => ipcRenderer.send("tray:icon", images),
   onState: on("agent:state"),
   onDelta: on("agent:delta"),
   onTool: on("agent:tool"),

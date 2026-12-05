@@ -9,6 +9,7 @@
   <body>
     <div id="stage">
       <div id="bubble" class="interactive hidden">
+        <button type="button" id="bubble-close" title="关闭" aria-label="关闭">×</button>
         <div id="heard" class="hidden"></div>
         <div id="meter" class="hidden"><div id="meter-fill"></div></div>
         <div id="bubble-text"></div>
@@ -20,7 +21,7 @@
           <button type="button" id="mic" title="语音输入">🎤</button>
         </form>
       </div>
-      <canvas id="pet" class="interactive" title="点我说话，拖我走路"></canvas>
+      <canvas id="pet" class="interactive" title="点我说话，拖我走路，右键打开菜单"></canvas>
     </div>
     <script src="renderer.js"></script>
   </body>

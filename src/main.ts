@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray } from "electron";
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, session, shell, Tray, type NativeImage } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -57,28 +57,87 @@ function createWindow() {
   win.setVisibleOnAllWorkspaces(true);
   // 透明区域默认点击穿透，渲染进程在鼠标移到塔菲/气泡上时再关掉
   win.setIgnoreMouseEvents(true, { forward: true });
+  win.on("show", refreshTrayMenu);
+  win.on("hide", refreshTrayMenu);
   win.loadFile(path.join(ROOT, "renderer", "index.html"));
 }
 
-function createTray(sheetDataUrl: string | null) {
-  let icon = nativeImage.createEmpty();
-  if (sheetDataUrl) {
-    try {
-      const img = nativeImage.createFromDataURL(sheetDataUrl);
-      if (!img.isEmpty()) icon = img.crop({ x: 0, y: 0, width: CELL_W, height: CELL_H }).resize({ width: 16, height: 16 });
-    } catch {
-      /* 某些平台 nativeImage 不支持 webp，就用空图标 */
+/** 托盘图标先用粉色圆点占位；nativeImage 读不了 webp 图集，等渲染进程把塔菲的头像画成 PNG 发过来再换上 */
+function createTray() {
+  tray = new Tray(placeholderTrayIcon());
+  tray.setToolTip("塔菲");
+  tray.on("click", () => toggleWindow());
+  refreshTrayMenu();
+}
+
+function refreshTrayMenu() {
+  tray?.setContextMenu(buildTrayMenu());
+}
+
+function toggleWindow() {
+  if (!win) return;
+  if (win.isVisible()) win.hide();
+  else win.show();
+}
+
+function placeholderTrayIcon(): NativeImage {
+  const icon = nativeImage.createFromBitmap(pinkDot(16), { width: 16, height: 16, scaleFactor: 1 });
+  icon.addRepresentation({ scaleFactor: 2, width: 32, height: 32, buffer: pinkDot(32) });
+  return icon;
+}
+
+/** 抗锯齿的粉色圆点，nativeImage 原始位图格式（BGRA，透明度预乘） */
+function pinkDot(size: number): Buffer {
+  const buf = Buffer.alloc(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size / 2 - 1;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const alpha = Math.max(0, Math.min(1, radius - Math.hypot(x - center, y - center) + 0.5));
+      const i = (y * size + x) * 4;
+      buf[i] = Math.round(0xa6 * alpha);
+      buf[i + 1] = Math.round(0x6a * alpha);
+      buf[i + 2] = Math.round(0xe8 * alpha);
+      buf[i + 3] = Math.round(0xff * alpha);
     }
   }
-  tray = new Tray(icon);
-  tray.setToolTip("塔菲");
-  tray.setContextMenu(buildTrayMenu());
+  return buf;
+}
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const TRAY_ICON_SIZES = [16, 20, 24, 32, 48];
+
+/** 渲染进程发来的 [{ size, png }]：size 是像素边长（16 对应 100% 缩放），png 是 PNG 文件内容 */
+function trayIconFromPngs(images: unknown): NativeImage | null {
+  if (!Array.isArray(images)) return null;
+  let icon: NativeImage | null = null;
+  for (const item of images.slice(0, TRAY_ICON_SIZES.length)) {
+    const { size, png } = (item ?? {}) as { size?: unknown; png?: unknown };
+    if (typeof size !== "number" || !TRAY_ICON_SIZES.includes(size)) continue;
+    if (!(png instanceof ArrayBuffer) || png.byteLength > 64 * 1024) continue;
+    const buffer = Buffer.from(png);
+    if (!buffer.subarray(0, 8).equals(PNG_SIGNATURE)) continue;
+    const scaleFactor = size / 16;
+    if (!icon) {
+      const first = nativeImage.createFromBuffer(buffer, { scaleFactor });
+      if (!first.isEmpty()) icon = first;
+    } else {
+      icon.addRepresentation({ scaleFactor, buffer });
+    }
+  }
+  return icon;
 }
 
 function buildTrayMenu() {
   return Menu.buildFromTemplate([
-    { label: "显示 / 隐藏", click: () => (win?.isVisible() ? win.hide() : win?.show()) },
-    { label: "和塔菲说话 (Alt+T)", click: () => send("open-input") },
+    { label: win?.isVisible() ? "隐藏塔菲" : "显示塔菲", click: () => toggleWindow() },
+    {
+      label: "和塔菲说话 (Alt+T)",
+      click: () => {
+        win?.show();
+        send("open-input");
+      },
+    },
     { label: `语音输入 (${voiceHotkey()})`, click: () => send("voice:toggle"), enabled: cfg.stt.provider !== "none" },
     { label: "开始新对话", click: () => newConversation() },
     { type: "separator" },
@@ -88,7 +147,7 @@ function buildTrayMenu() {
     { label: "打开配置文件", click: () => shell.openPath(configPath()) },
     { label: "打开工作目录", click: () => shell.openPath(cfg.workDir) },
     { type: "separator" },
-    { label: "退出", click: () => app.quit() },
+    { label: "退出塔菲", click: () => app.quit() },
   ]);
 }
 
@@ -242,6 +301,19 @@ function registerIpc() {
     }
   });
 
+  // 右键点塔菲：弹出和托盘一样的菜单
+  ipcMain.on("pet:menu", (e) => {
+    if (!win || e.sender !== win.webContents) return;
+    buildTrayMenu().popup({ window: win });
+  });
+
+  // 渲染进程把塔菲的头像画成几种尺寸的 PNG 发过来，换掉占位的托盘图标
+  ipcMain.on("tray:icon", (e, images: unknown) => {
+    if (!tray || !win || e.sender !== win.webContents) return;
+    const icon = trayIconFromPngs(images);
+    if (icon) tray.setImage(icon);
+  });
+
   ipcMain.on("mouse:ignore", (_e, ignore: boolean) => {
     win?.setIgnoreMouseEvents(ignore, { forward: true });
   });
@@ -338,8 +410,7 @@ app.whenReady().then(() => {
 
   registerIpc();
   createWindow();
-  const pet = loadPet(cfg.petDir);
-  createTray(pet?.spritesheetDataUrl ?? null);
+  createTray();
 
   globalShortcut.register("Alt+T", () => {
     win?.show();
