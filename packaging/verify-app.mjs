@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const executable = path.resolve(process.argv[2] || "release/win-unpacked/agent-taffy.exe");
+if (process.argv.includes("--wake")) assert.ok(process.argv[3] && process.argv[3] !== "--wake", "--wake requires a name-call WAV sample");
 const appRoot = path.join(path.dirname(executable), "resources", "app");
 for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "dist/stt/wake.js", "dist/stt/wake-input.js", "src/preload.cjs",
   "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js", "prompts/taffy.md"]) {
@@ -61,6 +62,12 @@ const probe = String.raw`
     });
     result.recognized = await stt.transcribe({samples, sampleRate:rate, wav});
     assert.ok(result.recognized.trim(), 'Packaged recognizer returned empty text');
+    if (process.env.TAFFY_PACKAGED_CHECK_WAKE === '1') {
+      const {transcribeWithWake} = await import(pathToFileURL(path.join(root, 'dist/stt/wake-input.js')).href);
+      const detector = wake.createWakeDetector({dataDir:path.join(process.env.APPDATA, 'agent-taffy')});
+      result.wake = await transcribeWithWake({samples, sampleRate:rate, wav}, stt, detector);
+      assert.equal(result.wake.wakeWord, '塔菲', 'Packaged acoustic detector did not wake on the sample');
+    }
   }
   console.log(JSON.stringify(result, null, 2));
 })().catch(error => { console.error(error); process.exitCode = 1; });
@@ -68,7 +75,8 @@ const probe = String.raw`
 const output = execFileSync(executable, ["--eval", probe], {
   cwd: process.env.TEMP || path.dirname(executable),
   env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", TAFFY_PACKAGED_ROOT: appRoot,
-    TAFFY_PACKAGED_SAMPLE: process.argv[3] ? path.resolve(process.argv[3]) : "" },
+    TAFFY_PACKAGED_SAMPLE: process.argv[3] ? path.resolve(process.argv[3]) : "",
+    TAFFY_PACKAGED_CHECK_WAKE: process.argv.includes("--wake") ? "1" : "0" },
   windowsHide: true, encoding: "utf8", timeout: 120000, maxBuffer: 1024 * 1024,
 });
 process.stdout.write(output);

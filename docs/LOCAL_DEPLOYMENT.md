@@ -128,7 +128,7 @@ npm run verify:package
 
 安装包生成在 `release\agent-taffy-setup-0.1.0.exe`；安装后可从桌面或开始菜单的“塔菲”图标启动。`npm run dist:dir` 只生成 `release\win-unpacked`，用于验证打包后的运行资源。
 
-`verify:package` 使用打包的 Electron 检查运行资源、加载包内 Sherpa 原生模块和 Claude SDK，并执行包内 `claude.exe --version`，不调用 Claude 聊天或采集麦克风。也可用 `node packaging/verify-app.mjs <exe路径> <PCM16单声道WAV路径>` 额外验证包内识别引擎。
+`verify:package` 使用打包的 Electron 检查运行资源、加载包内 Sherpa 原生模块和 Claude SDK，并执行包内 `claude.exe --version`，不调用 Claude 聊天或采集麦克风。也可用 `node packaging/verify-app.mjs <exe路径> <PCM16单声道WAV路径>` 额外验证包内识别引擎；对句首叫“塔菲”的短录音追加 `--wake`，还会检查包内声音唤醒模型实际命中。
 
 安装版包含 Electron、Claude SDK 及其原生执行文件、SenseVoice 的 Node 原生模块，运行桌宠无需另开 Node 终端。它仍使用同一份 `%APPDATA%\agent-taffy` 配置与识别模型，并从已配置的位置查找宠物素材。
 

@@ -70,7 +70,9 @@ export function createWakeDetector(env: { dataDir: string; onStatus?: (message: 
             transducer: Object.fromEntries(GRAPH_FILES.map((file) => [file.name.split(".")[0], path.join(dir, file.name)])),
             tokens: path.join(dir, "tokens.txt"), numThreads: 2, provider: "cpu", debug: 0,
           },
-          maxActivePaths: 4, numTrailingBlanks: 1, keywordsScore: 1, keywordsThreshold: 0.25, keywordsFile,
+          // Short proper names need enough beam paths to survive the decoder's
+          // preference for common words. Two blanks also separate a completed call.
+          maxActivePaths: 8, numTrailingBlanks: 2, keywordsScore: 1, keywordsThreshold: 0.25, keywordsFile,
         });
       })();
       models.set(dir, pending);
@@ -88,7 +90,10 @@ export function createWakeDetector(env: { dataDir: string; onStatus?: (message: 
       }
       const model = await load();
       const stream = model.createStream();
-      stream.acceptWaveform({ samples, sampleRate });
+      // A call must open the utterance. Search its prefix with enough following
+      // context, rather than detecting later mentions in a long conversation.
+      const prefix = samples.subarray(0, Math.round(sampleRate * 2.4));
+      stream.acceptWaveform({ samples: prefix, sampleRate });
       // Upstream's wave-file example pads 0.66s before inputFinished().
       stream.acceptWaveform({ samples: new Float32Array(Math.ceil(sampleRate * 0.66)), sampleRate });
       stream.inputFinished();
@@ -103,7 +108,7 @@ export function createWakeDetector(env: { dataDir: string; onStatus?: (message: 
             startSeconds: start + result.timestamps[0]!,
             // Token times mark decoder emission, not forced-alignment boundaries.
             // Retain a short 80ms margin after the final vowel when cropping.
-            endSeconds: Math.min(samples.length / sampleRate, start + result.timestamps.at(-1)! + 0.08),
+            endSeconds: Math.min(prefix.length / sampleRate, start + result.timestamps.at(-1)! + 0.08),
           };
         }
         if (++decoded % 4 === 0) await setImmediate();

@@ -91,6 +91,40 @@ test("acoustic wake detection hears a short name independently of its ASR spelli
   assert.equal(app.calls.showPet, 1);
 });
 
+test("a quiet wake call is captured even when speech starts as soon as the microphone opens", async () => {
+  const app = handsFree({ transcribe: () => Promise.resolve({ text: "", wakeWord: "塔菲" }) });
+  app.api("onVoiceConfig", { listenMode: "wake" });
+  await settle();
+  // About 0.0057 RMS: quieter than the former 0.015 floor, with no silent calibration period.
+  await feed(app, 0.008, 8);
+  await feed(app, 0, 13);
+  assert.equal(app.calls.transcribe.length, 1);
+  assert.equal(app.calls.transcribe[0].request.detectWake, true);
+  assert.equal(app.calls.showPet, 1);
+  assert.deepEqual(app.calls.sent, []);
+});
+
+test("quiet noise still needs an acoustic wake and always mode keeps its higher voice threshold", async () => {
+  const wake = await listening("wake", { transcribe: () => Promise.resolve({ text: "他们" }) });
+  await feed(wake, 0, 20);
+  await feed(wake, 0.002, 20); // Subthreshold steady background noise.
+  await feed(wake, 0.008, 1); // A brief click does not establish a speech segment.
+  await feed(wake, 0, 13);
+  assert.equal(wake.calls.transcribe.length, 0);
+  await feed(wake, 0.008, 8); // Quiet speech is checked, but lacks an acoustic/text wake.
+  await feed(wake, 0, 13);
+  assert.equal(wake.calls.transcribe.length, 1);
+  assert.equal(wake.calls.showPet, 0);
+  assert.deepEqual(wake.calls.sent, []);
+
+  const always = await listening("always");
+  await feed(always, 0.008, 8);
+  await feed(always, 0, 13);
+  assert.equal(always.calls.transcribe.length, 0);
+  await say(always, "正常音量的说话");
+  assert.deepEqual(always.calls.sent, ["正常音量的说话"]);
+});
+
 test("an acoustic wake routes only the command tail once", async () => {
   const app = await listening("wake", { transcribe: () => Promise.resolve({ text: "现在几点了", wakeWord: "塔菲" }) });
   await mumble(app);

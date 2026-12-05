@@ -41,6 +41,61 @@ test("background mentions and no acoustic hit use ordinary transcription without
   }
 });
 
+function recordingWithPrefix() {
+  const samples = new Float32Array(16000 * 3);
+  // A meaningful prefix before an early keyword (inside the 1.2s wake window).
+  for (const [start, end] of [[0.1, 0.65], [0.8, 1.15], [1.4, 1.9]]) {
+    for (let i = Math.round(start * 16000); i < Math.round(end * 16000); i++) samples[i] = 0.2 * Math.sin(i / 3);
+  }
+  return { samples, sampleRate: 16000, wav: encodeWav(samples, 16000) };
+}
+const earlyMention = { keyword: "塔菲", startSeconds: 0.8, endSeconds: 1.23 };
+
+test("meaningful speech before an early keyword keeps a background mention out of the wake route", async () => {
+  for (const quiet of [false, true]) {
+  const input = recordingWithPrefix();
+  if (quiet) {
+    input.samples = input.samples.map((sample, i) => sample ? 0.008 * Math.sin(i / 3) : 0);
+    input.wav = encodeWav(input.samples, input.sampleRate);
+  }
+  const calls = [];
+  const result = await transcribeWithWake(input, {
+    async transcribe(actual) {
+      calls.push(actual);
+      return actual === input ? "我觉得塔菲很可爱。" : "我觉得";
+    },
+  }, { detect: async () => earlyMention });
+  assert.deepEqual(result, { text: "我觉得塔菲很可爱。" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].samples.length, Math.floor((0.8 - 0.08) * input.sampleRate));
+  assert.equal(calls[1], input);
+  }
+});
+
+test("a greeting and punctuation before an early acoustic name still allow the command", async () => {
+  const input = recordingWithPrefix();
+  const calls = [];
+  const result = await transcribeWithWake(input, {
+    async transcribe(actual) {
+      calls.push(actual);
+      return calls.length === 1 ? "嘿，你好！" : "现在几点了？";
+    },
+  }, { detect: async () => earlyMention });
+  assert.deepEqual(result, { text: "现在几点了？", wakeWord: "塔菲" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].samples.length, input.samples.length - Math.ceil(1.23 * input.sampleRate));
+});
+
+test("leading silence and a short first-phone margin do not require prefix ASR", async () => {
+  const samples = new Float32Array(16000 * 2);
+  for (let i = 9600; i < 15200; i++) samples[i] = 0.2 * Math.sin(i / 3);
+  const input = { samples, sampleRate: 16000, wav: encodeWav(samples, 16000) };
+  const result = await transcribeWithWake(input, {
+    transcribe() { throw new Error("Silence and the short first-phone fragment must not invoke ASR"); },
+  }, { detect: async () => ({ keyword: "塔菲", startSeconds: 0.8, endSeconds: 1.03 }) });
+  assert.deepEqual(result, { text: "", wakeWord: "塔菲" });
+});
+
 test("manual and always-listen input preserve the full recording", async () => {
   const input = recording(true);
   assert.deepEqual(await transcribeWithWake(input, {

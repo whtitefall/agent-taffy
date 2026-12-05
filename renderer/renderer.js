@@ -776,10 +776,13 @@ function hearChunk(l, samples) {
   const rms = Math.sqrt(sum / samples.length);
   if (!l.calibrated) {
     // 刚打开时主人可能正在说话，背景噪声先往低里估，之后再慢慢跟上
-    l.floor = Math.min(rms, 0.01);
+    l.floor = Math.min(rms, voiceCfg.listenMode === "wake" ? 0.001 : 0.01);
     l.calibrated = true;
   }
-  const loud = rms > Math.min(0.08, Math.max(0.015, l.floor * 3.5));
+  // Quiet close-mic calls can sit below 0.01 RMS. The acoustic model filters
+  // wake candidates; always-listen mode keeps its higher noise threshold.
+  const minimum = voiceCfg.listenMode === "wake" ? 0.004 : 0.015;
+  const loud = rms > Math.min(0.08, Math.max(minimum, l.floor * 3.5));
 
   if (!l.segment) {
     if (!loud) l.floor = l.floor * 0.95 + rms * 0.05; // 背景噪声慢慢跟着环境变
