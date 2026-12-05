@@ -30,6 +30,8 @@ export interface AppConfig {
    * 这不是 Windows 管理员权限，她仍然只拥有你当前账户的权限。
    */
   trustMode: boolean;
+  /** 允许塔菲截屏看桌面、操作鼠标和键盘（仅 Windows） */
+  desktopControl: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -44,6 +46,7 @@ const DEFAULTS: AppConfig = {
   tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
   trustMode: true,
+  desktopControl: true,
 };
 
 export function configPath(): string {

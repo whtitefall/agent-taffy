@@ -1,6 +1,8 @@
 import { query, type PermissionResult, type SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { AppConfig } from "./config.js";
 import type { PetState } from "./pet.js";
+import { DesktopHelper } from "./desktop/helper.js";
+import { createDesktopServer, DESKTOP_READONLY_TOOLS, DESKTOP_SERVER } from "./desktop/server.js";
 
 export interface TurnHandlers {
   onState(state: PetState): void;
@@ -18,6 +20,8 @@ const AUTO_ALLOWED = ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "TodoWrit
 
 export class TaffyAgent {
   private abort: AbortController | null = null;
+  /** 看屏幕、动鼠标键盘的常驻辅助进程（只在 Windows 上，第一次用到时才启动） */
+  private desktop = process.platform === "win32" ? new DesktopHelper() : null;
 
   constructor(
     private cfg: AppConfig,
@@ -30,6 +34,10 @@ export class TaffyAgent {
 
   cancel(): void {
     this.abort?.abort();
+  }
+
+  dispose(): void {
+    this.desktop?.dispose();
   }
 
   resetSession(): void {
@@ -45,6 +53,7 @@ export class TaffyAgent {
     h.onState("waiting");
     let full = "";
     let streamedThisMessage = false;
+    const desktopOn = Boolean(this.cfg.desktopControl && this.desktop);
 
     try {
       const q = query({
@@ -56,7 +65,11 @@ export class TaffyAgent {
           cwd: this.cfg.workDir,
           resume: this.cfg.sessionId,
           includePartialMessages: true,
-          allowedTools: AUTO_ALLOWED,
+          allowedTools: desktopOn ? [...AUTO_ALLOWED, ...DESKTOP_READONLY_TOOLS] : AUTO_ALLOWED,
+          mcpServers:
+            desktopOn && this.desktop
+              ? { [DESKTOP_SERVER]: createDesktopServer(this.desktop, { onEmergencyStop: () => this.cancel() }) }
+              : undefined,
           permissionMode: "default",
           // 不加载用户自己的 Claude Code 设置/CLAUDE.md，保持塔菲人设干净
           settingSources: [],
