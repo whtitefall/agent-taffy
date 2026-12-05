@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
-import { DEFAULT_STT_COMMON } from "./stt/config.js";
+import { DEFAULT_STT_COMMON, LISTEN_MODES, type ListenMode } from "./stt/config.js";
 import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
 
@@ -139,6 +139,15 @@ function buildTrayMenu() {
       },
     },
     { label: `语音输入 (${voiceHotkey()})`, click: () => send("voice:toggle"), enabled: cfg.stt.provider !== "none" },
+    {
+      label: "免按键说话",
+      enabled: cfg.stt.provider !== "none",
+      submenu: [
+        { label: `关闭（按 ${voiceHotkey()} 说话）`, type: "radio", checked: listenMode() === "push", click: () => setListenMode("push") },
+        { label: `喊“${wakeWords()[0]}”再说`, type: "radio", checked: listenMode() === "wake", click: () => setListenMode("wake") },
+        { label: "一直听，说什么都回", type: "radio", checked: listenMode() === "always", click: () => setListenMode("always") },
+      ],
+    },
     { label: "开始新对话", click: () => newConversation() },
     { type: "separator" },
     { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
@@ -188,14 +197,46 @@ function setupTts() {
 
 const voiceHotkey = () => cfg.stt.hotkey || DEFAULT_STT_COMMON.hotkey;
 
+function listenMode(): ListenMode {
+  const mode = cfg.stt.listenMode;
+  return mode && LISTEN_MODES.includes(mode) ? mode : "push";
+}
+
+function wakeWords(): string[] {
+  const words = (Array.isArray(cfg.stt.wakeWords) ? cfg.stt.wakeWords : [])
+    .filter((w): w is string => typeof w === "string" && w.trim() !== "")
+    .map((w) => w.trim().slice(0, 20))
+    .slice(0, 10);
+  return words.length ? words : [...DEFAULT_STT_COMMON.wakeWords];
+}
+
 function voiceConfig() {
+  const followUp = Number(cfg.stt.followUpSeconds ?? DEFAULT_STT_COMMON.followUpSeconds);
   return {
     autoSend: cfg.stt.autoSend ?? DEFAULT_STT_COMMON.autoSend,
     silenceMs: cfg.stt.silenceMs ?? DEFAULT_STT_COMMON.silenceMs,
     maxSeconds: cfg.stt.maxSeconds ?? DEFAULT_STT_COMMON.maxSeconds,
     hotkey: voiceHotkey(),
     enabled: cfg.stt.provider !== "none",
+    listenMode: listenMode(),
+    wakeWords: wakeWords(),
+    followUpSeconds: Number.isFinite(followUp) ? Math.min(60, Math.max(0, followUp)) : DEFAULT_STT_COMMON.followUpSeconds,
   };
+}
+
+/** 托盘/右键菜单里切换免按键说话，记进配置文件 */
+function setListenMode(mode: ListenMode) {
+  if (listenMode() === mode) return;
+  cfg.stt.listenMode = mode;
+  saveConfig(cfg);
+  send("voice:config", voiceConfig());
+  refreshTrayMenu();
+  const notes = {
+    push: `免按键说话已关闭，按 ${voiceHotkey()} 说话`,
+    wake: `免按键说话已打开：喊一声“${wakeWords()[0]}”再说就行`,
+    always: "免按键说话已打开：本小姐会回应听到的每一句话",
+  };
+  send("bubble:note", notes[mode]);
 }
 
 function setupStt() {
@@ -299,6 +340,12 @@ function registerIpc() {
       console.warn("[stt]", e);
       return { error: errMsg(e) };
     }
+  });
+
+  // 免按键说话时喊了她：藏起来的话先出来（不抢键盘焦点）
+  ipcMain.on("pet:show", (e) => {
+    if (!win || e.sender !== win.webContents || win.isVisible()) return;
+    win.showInactive();
   });
 
   // 右键点塔菲：弹出和托盘一样的菜单

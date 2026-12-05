@@ -74,6 +74,7 @@ function draw(row, col) {
     ctx.textAlign = "center";
     ctx.fillText("塔菲", canvas.width / 2, canvas.height / 2 + 5);
   }
+  if (earState !== "off") drawEar();
 }
 
 // 空闲时偶尔做个小动作
@@ -194,6 +195,7 @@ bubble.addEventListener("mouseleave", () => {
 });
 closeBtn.addEventListener("click", () => {
   quiet = true;
+  endFollowUp();
   cancelVoiceInput(false);
   stopAudio();
   api.stopSpeech();
@@ -233,6 +235,7 @@ function sendText(text, { voice = false } = {}) {
   busy = true;
   quiet = false;
   inputOpenedAt = 0;
+  endFollowUp(); // 免按键说话的“接着说”只跟着喊她开始的那一轮
   updateStopButton();
   setBubbleText("");
   toolLine.classList.add("hidden");
@@ -250,6 +253,7 @@ input.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeInput();
 });
 stopBtn.addEventListener("click", () => {
+  endFollowUp();
   cancelVoiceInput();
   stopAudio();
   api.cancel();
@@ -257,6 +261,7 @@ stopBtn.addEventListener("click", () => {
 
 function finishTurn() {
   busy = false;
+  hearAfter = performance.now() + HANDS_FREE.echoGuardMs; // 她接着要开口了，免按键说话先别听
   updateStopButton();
   toolLine.classList.add("hidden");
   const wait = readingTime(bubbleText.textContent);
@@ -357,6 +362,7 @@ api.onAudio(({ b64, mime }) => {
   audio.addEventListener("ended", () => {
     if (currentAudio !== audio) return;
     stopAudio();
+    hearAfter = performance.now() + HANDS_FREE.echoGuardMs;
     // 读完再留几秒（长回复按阅读时间）就收起气泡
     if (!bubble.classList.contains("hidden")) autoHide(Math.max(AFTER_SPEECH_MS, readUntil - Date.now()));
   }, { once: true });
@@ -378,7 +384,10 @@ const meter = document.getElementById("meter");
 const meterFill = document.getElementById("meter-fill");
 const micBtn = document.getElementById("mic");
 
-let voiceCfg = { autoSend: true, silenceMs: 1200, maxSeconds: 30, hotkey: "Alt+V", enabled: true };
+let voiceCfg = {
+  autoSend: true, silenceMs: 1200, maxSeconds: 30, hotkey: "Alt+V", enabled: true,
+  listenMode: "push", wakeWords: ["塔菲"], followUpSeconds: 8,
+};
 let rec = null; // 正在进行的录音
 let transcribing = false;
 let startingListening = false;
@@ -426,6 +435,8 @@ function applyVoiceConfig(c) {
   voiceCfg = { ...voiceCfg, ...(c || {}) };
   micBtn.title = `语音输入 (${voiceCfg.hotkey})`;
   micBtn.classList.toggle("hidden", !voiceCfg.enabled);
+  if (handsFreeWanted()) void startHandsFree();
+  else stopHandsFree();
 }
 
 function toggleListening() {
@@ -618,8 +629,343 @@ window.addEventListener("keydown", (e) => {
 });
 window.addEventListener("beforeunload", () => {
   cancelVoiceInput(false);
+  stopHandsFree();
   stopAudio();
 });
+
+// ---------- 免按键说话 ----------
+// 麦克风一直开着，在本地判断有人说话就截一段交给识别（默认的本地模型不联网，录音不出电脑）。
+// wake 模式只有开头喊了唤醒词、或者喊她开始的对话刚结束几秒内，才把话发给她；always 模式说什么都发。
+// 塔菲在想、在说话、主人在按键录音时暂停，免得把她自己的声音当成主人在说话。
+const HANDS_FREE = { prerollChunks: 3, startChunks: 2, minSpeechMs: 300, maxSegmentMs: 15000, echoGuardMs: 600 };
+let listener = null; // 常开的麦克风
+let followUpUntil = 0; // 这之前接着说不用再喊名字
+let hearAfter = 0; // 刚出过声（提示音、她刚说完），稍等一下再听
+let handsFreeTurn = false; // 这一轮是喊她开始的：结束后开放“接着说”
+let handsFreeErrorAt = 0;
+let earState = "off"; // 画在塔菲身上的小耳朵：off / on（在听）/ hearing（正在听你说）
+
+function handsFreeWanted() {
+  return !!voiceCfg.enabled && (voiceCfg.listenMode === "wake" || voiceCfg.listenMode === "always");
+}
+function handsFreePaused() {
+  return busy || voiceInputActive() || generatingSpeech || playingSpeech || performance.now() < hearAfter;
+}
+
+async function startHandsFree() {
+  if (listener || !handsFreeWanted()) return;
+  const l = {
+    stream: null, ctx: null, src: null, node: null, mute: null, released: false, flushed: null, deadline: null,
+    sampleRate: 16000, floor: 0, calibrated: false, voiced: 0, preroll: [], segment: null,
+    transcribing: false, wasPaused: true,
+  };
+  listener = l;
+  updateEar();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    if (listener !== l || l.released) {
+      // 等授权的时候已经关掉了免按键说话：这个麦克风直接关上
+      stream.getTracks().forEach((track) => track.stop());
+      return;
+    }
+    l.stream = stream;
+    const ctx = l.ctx = new AudioContext({ sampleRate: 16000 });
+    if (ctx.state === "suspended") await ctx.resume();
+    if (listener !== l) return releaseRecording(l);
+    l.sampleRate = ctx.sampleRate;
+    l.src = ctx.createMediaStreamSource(l.stream);
+    l.mute = ctx.createGain();
+    l.mute.gain.value = 0;
+    l.mute.connect(ctx.destination);
+    const onChunk = (samples) => {
+      if (listener === l && !l.released) hearChunk(l, samples);
+    };
+    try {
+      await ctx.audioWorklet.addModule("pcm-worklet.js");
+      if (listener !== l) return releaseRecording(l);
+      l.node = new AudioWorkletNode(ctx, "pcm-capture");
+      l.node.port.onmessage = (event) => {
+        if (event.data !== "flushed") onChunk(event.data);
+      };
+    } catch {
+      if (listener !== l) return releaseRecording(l);
+      l.node = ctx.createScriptProcessor(2048, 1, 1);
+      l.node.onaudioprocess = (event) => onChunk(new Float32Array(event.inputBuffer.getChannelData(0)));
+    }
+    l.src.connect(l.node);
+    l.node.connect(l.mute);
+    // 麦克风被拔掉或被系统停掉：过一会儿重新打开
+    l.stream.getTracks().forEach((track) => track.addEventListener?.("ended", () => restartHandsFree(l)));
+  } catch (error) {
+    releaseRecording(l);
+    if (listener !== l) return;
+    listener = null;
+    updateEar();
+    const name = error && error.name;
+    if (name === "NotAllowedError" || name === "SecurityError") {
+      showNote("免按键说话用不了：麦克风被拒绝了，在 Windows 设置 → 隐私和安全性 → 麦克风里打开“让桌面应用访问你的麦克风”");
+    } else if (name === "NotFoundError") {
+      showNote("免按键说话用不了：没找到麦克风");
+    } else {
+      showNote("免按键说话打不开麦克风：" + ((error && error.message) || error));
+    }
+  }
+}
+
+function stopHandsFree() {
+  const l = listener;
+  listener = null;
+  endFollowUp();
+  if (l) releaseRecording(l);
+  updateEar();
+}
+
+function restartHandsFree(l) {
+  if (listener !== l) return;
+  stopHandsFree();
+  setTimeout(() => void startHandsFree(), 2000);
+}
+
+/** 喊她开始的那一轮不再开放“接着说” */
+function endFollowUp() {
+  followUpUntil = 0;
+  handsFreeTurn = false;
+}
+
+function dropHeard(l) {
+  if (l.segment) {
+    l.segment = null;
+    updateEar();
+  }
+  l.voiced = 0;
+  l.preroll = [];
+}
+
+function hearChunk(l, samples) {
+  if (handsFreePaused()) {
+    // 塔菲在想、在说话，或者主人在按键录音：这会儿的声音不听
+    dropHeard(l);
+    l.wasPaused = true;
+    return;
+  }
+  if (l.wasPaused) {
+    l.wasPaused = false;
+    // 喊她开始的这一轮刚结束（想完、说完了）：接下来几秒接着说不用再喊名字。
+    // 生成语音和开始播放之间可能空出一小会儿，所以每次恢复都重新计时，直到这几秒真的过去
+    if (handsFreeTurn) followUpUntil = Date.now() + voiceCfg.followUpSeconds * 1000;
+  } else if (handsFreeTurn && Date.now() >= followUpUntil) {
+    handsFreeTurn = false;
+  }
+  if (l.transcribing) {
+    // 上一句还在识别（通常不到半秒），先不截新的一段
+    dropHeard(l);
+    return;
+  }
+  const ms = (samples.length / l.sampleRate) * 1000;
+  let sum = 0;
+  for (let i = 0; i < samples.length; i++) sum += samples[i] * samples[i];
+  const rms = Math.sqrt(sum / samples.length);
+  if (!l.calibrated) {
+    // 刚打开时主人可能正在说话，背景噪声先往低里估，之后再慢慢跟上
+    l.floor = Math.min(rms, 0.01);
+    l.calibrated = true;
+  }
+  const loud = rms > Math.min(0.08, Math.max(0.015, l.floor * 3.5));
+
+  if (!l.segment) {
+    if (!loud) l.floor = l.floor * 0.95 + rms * 0.05; // 背景噪声慢慢跟着环境变
+    l.preroll.push(samples);
+    if (l.preroll.length > HANDS_FREE.prerollChunks + HANDS_FREE.startChunks) l.preroll.shift();
+    l.voiced = loud ? l.voiced + 1 : 0;
+    if (l.voiced >= HANDS_FREE.startChunks) {
+      // 有人开口了：连同前面一点点一起截下来，免得吞掉第一个字
+      l.segment = {
+        chunks: l.preroll, speechMs: l.voiced * ms, quietMs: 0, totalMs: l.preroll.length * ms,
+        startedAt: Date.now() - l.voiced * ms,
+      };
+      l.preroll = [];
+      updateEar();
+    }
+    return;
+  }
+
+  const seg = l.segment;
+  seg.chunks.push(samples);
+  seg.totalMs += ms;
+  if (loud) {
+    seg.speechMs += ms;
+    seg.quietMs = 0;
+  } else {
+    seg.quietMs += ms;
+  }
+  if (seg.quietMs >= voiceCfg.silenceMs || seg.totalMs >= Math.min(voiceCfg.maxSeconds * 1000, HANDS_FREE.maxSegmentMs)) {
+    l.segment = null;
+    l.voiced = 0;
+    updateEar();
+    if (seg.speechMs >= HANDS_FREE.minSpeechMs) void transcribeHeard(l, seg);
+  }
+}
+
+async function transcribeHeard(l, seg) {
+  const total = seg.chunks.reduce((n, c) => n + c.length, 0);
+  const samples = new Float32Array(total);
+  let off = 0;
+  for (const c of seg.chunks) {
+    samples.set(c, off);
+    off += c.length;
+  }
+  // 识别期间主人打了字、开了新对话、按键录音或点了 ×：这句作废
+  const version = voiceVersion;
+  l.transcribing = true;
+  let res;
+  try {
+    res = await api.transcribe(samples.buffer, l.sampleRate);
+  } catch (e) {
+    res = { error: (e && e.message) || String(e) };
+  }
+  l.transcribing = false;
+  if (listener !== l || !handsFreeWanted() || version !== voiceVersion) return;
+  if (res.error) {
+    // 识别一直出错时别刷屏：一分钟提示一次
+    if (Date.now() - handsFreeErrorAt > 60000) {
+      handsFreeErrorAt = Date.now();
+      showNote("免按键说话识别出错：" + res.error);
+    }
+    return;
+  }
+  handleHeard((res.text || "").trim(), seg.startedAt);
+}
+
+/** 识别出一句话后决定要不要发给塔菲；startedAt 是这句话开口的时间 */
+function handleHeard(text, startedAt = Date.now()) {
+  if (!text || busy || voiceInputActive()) return;
+  const wake = matchWakeWord(text, voiceCfg.wakeWords);
+  if (wake) {
+    if (meaningful(wake.rest)) handsFreeSend(wake.text);
+    else wakeOnly();
+    return;
+  }
+  // 没喊名字：一直听的模式，或者在“接着说”的那几秒里开的口，照样发给她
+  if ((voiceCfg.listenMode === "always" || startedAt < followUpUntil) && meaningful(text)) handsFreeSend(text);
+}
+
+function handsFreeSend(text) {
+  api.showPet();
+  chime();
+  if (sendText(text, { voice: true })) handsFreeTurn = true;
+}
+
+/** 只喊了名字：应一声，接下来几秒直接说就行 */
+function wakeOnly() {
+  api.showPet();
+  chime();
+  quiet = false;
+  followUpUntil = Date.now() + Math.max(5, voiceCfg.followUpSeconds) * 1000;
+  setHeard("");
+  setBubbleText("本小姐在！主人请说～");
+  setState("waving", { thenState: "idle" });
+  autoHide(Math.max(5, voiceCfg.followUpSeconds) * 1000);
+}
+
+// “嗯”“啊”这类语气词不算一句话
+const FILLER = /[嗯啊哦噢呃额唉哎诶欸嘿喂呀]/g;
+const PUNCT = /[\s,.!?;:'"，。！？；：、…~～“”‘’（）()【】\[\]—-]/g;
+function meaningful(text) {
+  return (text || "").replace(PUNCT, "").replace(FILLER, "").length > 0;
+}
+
+// 唤醒词要在开头（前面可以带“嘿”“喂”“你好”之类的招呼）。
+// 识别模型不一定写对她的名字，“塔菲”另外认几个同音写法；“他非常”“她飞”这类正常说话不算。
+const TAFFY_TA = "塔踏塌獭榻沓挞遢蹋";
+const TAFFY_TA_PRONOUN = "他她它";
+const TAFFY_FEI = "菲非飞妃啡霏斐绯扉蜚";
+const TAFFY_FEI_AFTER_PRONOUN = "菲妃啡霏斐绯扉蜚";
+const GREETING = /^(嘿|喂|哎|诶|欸|嗨|哈喽|你好|hey|hi|hello|哦|噢|啊|呀|那个)*$/;
+
+function wakeLength(core, at, word) {
+  if (word === "塔菲") {
+    const a = core[at], b = core[at + 1];
+    if (a && b && (TAFFY_TA.includes(a) ? TAFFY_FEI.includes(b) : TAFFY_TA_PRONOUN.includes(a) && TAFFY_FEI_AFTER_PRONOUN.includes(b))) return 2;
+    const latin = /^taff?(y|ie|i)/.exec(core.slice(at));
+    return latin ? latin[0].length : 0;
+  }
+  return core.startsWith(word, at) ? word.length : 0;
+}
+
+/** 返回 { text: 换成标准写法的整句, rest: 名字后面的话 }，没喊名字返回 null */
+function matchWakeWord(text, words) {
+  const kept = [];
+  for (let i = 0; i < text.length; i++) {
+    if (!text[i].match(PUNCT)) kept.push(i);
+  }
+  const core = kept.map((i) => text[i]).join("").toLowerCase();
+  const list = (words && words.length ? words : ["塔菲"]).map((w) => String(w).replace(PUNCT, "").toLowerCase()).filter(Boolean);
+  for (let at = 0; at <= 6 && at < core.length; at++) {
+    if (!GREETING.test(core.slice(0, at))) continue;
+    for (const word of list) {
+      let len = wakeLength(core, at, word);
+      if (!len) continue;
+      // 连喊两遍也行：“塔菲塔菲，……”
+      const again = wakeLength(core, at + len, word);
+      if (again) len += again;
+      const end = kept[at + len - 1] + 1;
+      const rest = text.slice(end).replace(/^[\s,.!?;:'"，。！？；：、…~～“”‘’]+/, "");
+      const name = (words || []).find((w) => String(w).replace(PUNCT, "").toLowerCase() === word) || "塔菲";
+      return { text: rest ? `${name}，${rest}` : name, rest };
+    }
+  }
+  return null;
+}
+
+/** 听到了：叮咚一声，眼睛不看屏幕也知道她在听 */
+function chime() {
+  hearAfter = performance.now() + HANDS_FREE.echoGuardMs;
+  try {
+    const ctx = new AudioContext();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const t = ctx.currentTime;
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(880, t);
+    osc.frequency.setValueAtTime(1320, t + 0.09);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.08, t + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.24);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = () => ctx.close();
+    osc.start(t);
+    osc.stop(t + 0.26);
+  } catch {
+    // 没有声卡也不影响
+  }
+}
+
+function updateEar() {
+  earState = !listener ? "off" : listener.segment ? "hearing" : "on";
+}
+
+function drawEar() {
+  const r = Math.max(8, Math.round(canvas.width * 0.055));
+  const x = canvas.width - r - 2;
+  const y = r + 2;
+  ctx.save();
+  ctx.globalAlpha = earState === "hearing" ? 1 : 0.8;
+  ctx.fillStyle = earState === "hearing" ? "#e86aa6" : "#fff8fb";
+  ctx.strokeStyle = "#e86aa6";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.font = `${Math.round(r * 1.15)}px "Segoe UI Emoji", "Apple Color Emoji", sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText("👂", x, y + 1);
+  ctx.restore();
+}
 
 // ---------- 托盘图标 ----------
 // 主进程的 nativeImage 读不了 webp，这里用画布截出待机第一帧的上半身（头最好认），
