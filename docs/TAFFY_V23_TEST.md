@@ -93,6 +93,7 @@ GPU 峰值均为 100%，两服务同时驻留、预热后的整卡显存峰值�
 "tts": {
   "provider": "http",
   "url": "http://127.0.0.1:9881/tts",
+  "localService": { "version": "2.3", "device": "auto" },
   "method": "POST",
   "body": {
     "text": "{text}", "speaker": "永雏塔菲", "language": "ZH",

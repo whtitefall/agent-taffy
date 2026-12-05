@@ -11,12 +11,18 @@ const appRoot = path.join(path.dirname(executable), "resources", "app");
 for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "dist/stt/wake.js", "dist/stt/wake-input.js", "src/preload.cjs",
   "dist/memory.js", "dist/memory-tools.js", "dist/desktop/helper.js", "dist/desktop/server.js",
   "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js",
-  "renderer/memory.html", "renderer/memory.js", "renderer/memory.css", "prompts/taffy.md"]) {
+  "renderer/memory.html", "renderer/memory.js", "renderer/memory.css", "prompts/taffy.md",
+  "dist/tts/local-service.js", "dist/tts/ready.js",
+  "scripts/start-local-tts.ps1", "scripts/start-taffy-v23.ps1",
+  "scripts/taffy-local-server.py", "scripts/taffy-v23-server.py"]) {
   assert.ok(fs.existsSync(path.join(appRoot, name)), `Missing packaged resource: ${name}`);
 }
-for (const name of ["key.txt", "config.json", ".env", "scripts", "docs", "tests", "pets"]) {
+for (const name of ["key.txt", "config.json", ".env", "docs", "tests", "pets"]) {
   assert.ok(!fs.existsSync(path.join(appRoot, name)), `Unexpected private or development resource: ${name}`);
 }
+assert.deepEqual(fs.readdirSync(path.join(appRoot, "scripts")).sort(), [
+  "start-local-tts.ps1", "start-taffy-v23.ps1", "taffy-local-server.py", "taffy-v23-server.py",
+].sort(), "Only the four local voice runtime entries may be packaged");
 
 const probe = String.raw`
 (async () => {

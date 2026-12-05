@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p .",
     "start": "npm run build && electron .",
-    "start:local": "npm run tts:start -- -Background && npm start",
+    "start:local": "npm start",
     "tts:setup": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/setup-local-tts.ps1",
     "tts:start": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-local-tts.ps1",
     "tts:v23:setup": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/setup-taffy-v23.ps1",

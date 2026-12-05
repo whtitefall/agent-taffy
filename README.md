@@ -61,7 +61,7 @@ npm run voice:check
 npm run start:local
 ```
 
-塔菲会出现在屏幕右下角。语音服务已经运行时会复用；单独运行 `npm start` 只启动桌宠。
+塔菲会出现在屏幕右下角。桌宠会自动启动或复用配置中的本地塔菲服务；`npm start`、`npm run start:local` 和安装版双击启动均走此流程。加载时会显示提示，立即开始对话时朗读会等待模型就绪。
 
 没有 NVIDIA 显卡时，将安装命令改为 `npm.cmd run tts:setup -- -CpuOnly`。没有 `py` 启动器时使用 `npm.cmd run tts:setup -- -Python "C:\Python311\python.exe"`。完整 CPU、自定义目录及端口示例见[部署手册](docs/LOCAL_DEPLOYMENT.md#cpu-部署)。
 
@@ -124,7 +124,9 @@ npm run start:local
 
 默认使用本机 Taffy-Bert-VITS2，通过 `http://127.0.0.1:9880/tts` 返回 WAV 音频。服务自动选择 CUDA 或 CPU；两类语音模型都下载完成后，语音输入和朗读均可离线运行。聊天回复仍由 Claude 在线生成。
 
-`npm run start:local` 会在后台启动模型服务。查看服务日志用 `%LOCALAPPDATA%\agent-taffy\tts\server.stderr.log`。要在前台运行服务，可运行 `npm run tts:start`。
+打开桌宠后会在后台准备本地模型，不需要另开终端。查看服务日志用 `%LOCALAPPDATA%\agent-taffy\tts\server.stderr.log`。要单独在前台运行服务，可运行 `npm run tts:start`。
+
+默认的旧版 `127.0.0.1:9880/tts` 会自动管理已有安装。自定义目录、端口或 2.3 时，在 HTTP 语音配置里指定 `localService`，例如 `"localService": { "version": "2.3", "device": "auto" }`（使用默认 `tts-v23` 目录），或 `"localService": { "version": "original", "dataDir": "D:\\TaffyTTS", "device": "cpu" }`。`tts:setup` 会保存自己的安装目录与设备；其他地址不会仅凭端口猜测模型。设为 `"localService": false` 可自行管理服务。自动启动仅适用于本机 HTTP 地址，模型与独立 Python 环境仍需首次部署一次。
 
 安装脚本支持 `-Python`、`-DataDir`、`-Port` 和 `-CpuOnly`；启动脚本支持 `-DataDir`、`-Port`、`-Device auto|cuda|cpu` 和 `-Background`。Windows PowerShell 下带参数的命令使用 `npm.cmd`，避免 `npm.ps1` 丢失参数：
 
@@ -299,9 +301,9 @@ npm run verify:package
 
 会在 `release\` 里生成 `agent-taffy-setup-0.1.0.exe`。双击安装（只装给当前用户，不需要管理员权限），桌面和开始菜单会出现“塔菲”图标，以后双击就能打开。改了代码以后重新 `npm run dist` 再装一次就是更新。
 
-- 安装包只带运行需要的文件，不含 `key.txt`、`config.json`、宠物素材、`scripts\`、`docs\` 和测试。
+- 安装包只带运行需要的文件及四个语音启动/服务入口，不含 `key.txt`、`config.json`、宠物素材、安装/下载脚本、`docs\` 和测试。
 - 装好的应用和 `npm start` 共用同一份配置、识别模型（`%APPDATA%\agent-taffy`）和 Claude 登录（`%USERPROFILE%\.claude`）。
-- 双击图标只启动桌宠，Python 语音服务需另行运行。首次先按部署手册安装；每次电脑重启后，原版运行 `npm.cmd run tts:start -- -Background`，试用 2.3 则运行 `npm.cmd run tts:v23:start -- -Background`，再双击桌宠。重装桌宠不会更新或重启模型服务。
+- 首次按部署手册安装模型后，以后双击图标即可自动启动/复用本地语音。模型加载期间朗读会等待就绪；不需要每次重启电脑后另跑命令。已有健康服务会复用，退出桌宠后后台模型继续运行。
 - 宠物素材照常从 `~/.codex/pets/ace-taffy` 读取。应用图标是打包时用这份素材现生成的，不提交到仓库；找不到素材时用一个粉色的默认图标。
 - 塔菲已经开着时再双击图标，不会再开一个，而是把输入框叫出来。
 - 卸载：Windows 设置 → 应用 → 已安装的应用 → 塔菲。卸载不会删除配置和模型。

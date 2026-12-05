@@ -6,6 +6,14 @@ export type EdgeTtsConfig = {
   pitch?: string;
 };
 
+export interface LocalTaffyServiceConfig {
+  /** 旧版与 2.3 使用不同的安装环境，不根据自定义端口猜测模型版本。 */
+  version: "original" | "2.3";
+  /** TTS 安装目录（包含 venv 和 model）；留空使用此版本的默认目录。 */
+  dataDir?: string;
+  device?: "auto" | "cuda" | "cpu";
+}
+
 /**
  * 语音设置。默认调用本机 Taffy-Bert-VITS2；也支持 Edge 和自定义语音模块。
  */
@@ -30,6 +38,8 @@ export type TtsConfig =
       audioMime?: string;
       /** 超时毫秒数，默认 60000 */
       timeoutMs?: number;
+      /** 打开桌宠时自动启动/复用已安装的本地塔菲；false 则由外部管理服务。 */
+      localService?: false | LocalTaffyServiceConfig;
       /** 出错时改用默认音色朗读，默认 true */
       fallback?: boolean;
     }
@@ -57,6 +67,7 @@ export const DEFAULT_LOCAL_TTS: Extract<TtsConfig, { provider: "http" }> = {
   method: "POST",
   timeoutMs: 120000,
   fallback: false,
+  localService: { version: "original" },
   body: {
     text: "{text}", speaker: "taffy", sdp_ratio: 0.2,
     noise_scale: 0.6, noise_scale_w: 0.8, length_scale: 1,

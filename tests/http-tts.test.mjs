@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
+import { setImmediate as settle } from "node:timers/promises";
 import { createTts } from "../dist/tts/index.js";
 
 const wav = Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WAVE"), Buffer.from([1, 0, 2, 0])]);
@@ -63,4 +64,38 @@ test("HTTP speech times out when the service stops responding", { timeout: 2000 
   const url = await serve(t, () => {});
   const tts = createTts({ provider: "http", url, fallback: false, timeoutMs: 40, body: { text: "{text}" } });
   await assert.rejects(tts.synthesize("你好。"), /超时/);
+});
+
+test("HTTP synthesis waits for startup before sending text to the service", async (t) => {
+  let release;
+  let requests = 0;
+  const ready = new Promise((resolve) => { release = resolve; });
+  const url = await serve(t, (_request, response) => {
+    requests++;
+    response.writeHead(200, { "content-type": "audio/wav" });
+    response.end(wav);
+  });
+  const tts = createTts({ provider: "http", url, fallback: false, body: { text: "{text}" } },
+    process.cwd(), undefined, () => ready);
+  t.after(() => tts.dispose?.());
+  const pending = tts.synthesize("等模型就绪再说。");
+  await settle();
+  assert.equal(requests, 0);
+  release();
+  assert.deepEqual((await pending).audio, wav);
+  assert.equal(requests, 1);
+});
+
+test("disposing a queued HTTP provider never starts its configured fallback", async () => {
+  let release;
+  const ready = new Promise((resolve) => { release = resolve; });
+  const tts = createTts({ provider: "http", url: "http://127.0.0.1:9880/tts", fallback: true },
+    process.cwd(), () => { throw new Error("A disposed provider must not invoke fallback"); }, () => ready);
+  const pending = tts.synthesize("已经取消的旧回复。");
+  const rejected = assert.rejects(pending, { name: "AbortError" });
+  await settle();
+  tts.dispose();
+  await rejected;
+  release();
+  await assert.rejects(tts.synthesize("卸载后的回复。"), { name: "AbortError" });
 });

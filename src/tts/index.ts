@@ -2,6 +2,7 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DEFAULT_EDGE_TTS, type EdgeTtsConfig, type TtsConfig } from "./config.js";
+import { withReadiness } from "./ready.js";
 
 /**
  * 可插拔语音合成。返回音频字节和 MIME 类型，由渲染进程播放。
@@ -171,6 +172,7 @@ class ModuleTts implements TtsProvider {
 
 /** 自定义语音出错时改用默认音色，保证塔菲总能说话；主动打断（signal）时不兜底 */
 class FallbackTts implements TtsProvider {
+  private disposed = false;
   constructor(
     private primary: TtsProvider,
     private backup: TtsProvider,
@@ -178,16 +180,19 @@ class FallbackTts implements TtsProvider {
   ) {}
 
   async synthesize(text: string, signal?: AbortSignal) {
+    if (this.disposed) throw new DOMException("语音已卸载", "AbortError");
     try {
       return await this.primary.synthesize(text, signal);
     } catch (e) {
-      if (signal?.aborted) throw e;
+      if (this.disposed || signal?.aborted) throw e;
       this.onFallback?.(e);
       return this.backup.synthesize(text, signal);
     }
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.primary.dispose?.();
     this.backup.dispose?.();
   }
@@ -237,13 +242,14 @@ export function speakable(text: string, max = 200): string {
  * @param baseDir   "module" 提供者相对路径的基准目录（项目根目录）
  * @param onFallback 自定义语音出错、改用默认音色时回调
  */
-export function createTts(cfg: TtsConfig, baseDir = process.cwd(), onFallback?: (err: unknown) => void): TtsProvider {
+export function createTts(cfg: TtsConfig, baseDir = process.cwd(), onFallback?: (err: unknown) => void, ensureReady?: () => Promise<void>): TtsProvider {
   switch (cfg.provider) {
     case "edge":
       return new EdgeTts(cfg);
     case "http":
     case "module": {
-      const custom = cfg.provider === "http" ? new HttpTts(cfg) : new ModuleTts(cfg, baseDir);
+      const primary = cfg.provider === "http" ? new HttpTts(cfg) : new ModuleTts(cfg, baseDir);
+      const custom = cfg.provider === "http" && ensureReady ? withReadiness(primary, ensureReady) : primary;
       return cfg.fallback === false ? custom : new FallbackTts(custom, new EdgeTts(DEFAULT_EDGE_TTS), onFallback);
     }
     case "none":

@@ -8,7 +8,7 @@ directories:
   buildResources: build
 # 只打包运行需要的文件（生产依赖的 node_modules 会自动带上）。
 # 不打包：key.txt、config.json、pets\（宠物素材运行时从 ~/.codex/pets 读取）、
-# scripts\ 和 docs\（本地语音部署）、tests\、TypeScript 源码。
+# docs\、安装/下载脚本、tests\、TypeScript 源码；仅包含下列四个语音运行入口。
 files:
   - package.json
   - dist/**
@@ -18,6 +18,10 @@ files:
   - prompts/**
   - tts-plugins/**
   - stt-plugins/**
+  - scripts/start-local-tts.ps1
+  - scripts/start-taffy-v23.ps1
+  - scripts/taffy-local-server.py
+  - scripts/taffy-v23-server.py
   # 手机端网页（iOS 客户端那条分支加的，运行时从 ROOT/mobile 读取；没有这个目录时忽略）
   - mobile/**
 # Agent SDK 要启动自带的 claude.exe，语音识别要加载原生 .node 文件，不打进 asar 最省心

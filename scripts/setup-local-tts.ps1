@@ -32,7 +32,8 @@ Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     & npm.cmd run build
     Assert-NativeSuccess "Building application"
-    & node (Join-Path $PSScriptRoot "configure-local-voice.mjs") $Port
+    $voiceDevice = if ($CpuOnly) { "cpu" } else { "auto" }
+    & node (Join-Path $PSScriptRoot "configure-local-voice.mjs") $Port $DataDir $voiceDevice
     Assert-NativeSuccess "Configuring speech"
 } finally { Pop-Location }
 Write-Host "Setup complete. Run npm run start:local"

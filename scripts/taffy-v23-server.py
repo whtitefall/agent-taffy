@@ -265,6 +265,7 @@ def create_app(model_dir: Path = DEFAULT_MODEL_DIR, device: str = "auto") -> Fas
         return JSONResponse(status_code=200 if engine.state == "ready" else 503, content={
             "service": "agent-taffy-tts", "ready": engine.state == "ready", "state": engine.state,
             "device": engine.device_name, "sample_rate": engine.sample_rate,
+            "model_dir": str(engine.model_dir),
             "speakers": engine.speakers, "error": engine.error,
             "model_version": "2.3", "checkpoint": "G_11100.pth", "languages": ["ZH"],
         })

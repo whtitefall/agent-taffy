@@ -108,7 +108,7 @@ npx codex-pets add ace-taffy
 npm run start:local
 ```
 
-它会复用已就绪的本地服务，再 build 并启动 Electron。窗口位于屏幕右下角，`Alt+T` 打字，`Alt+V` 语音输入。语音输入停顿约 1.2 秒后自动识别并发送；`Esc` 或“停”按钮可取消录音/识别。回复由本地 Taffy 朗读。
+它会 build 并启动 Electron，在窗口显示后异步启动或复用配置中的本地塔菲服务；`npm start` 和安装版也相同。窗口位于屏幕右下角，`Alt+T` 打字，`Alt+V` 语音输入。语音输入停顿约 1.2 秒后自动识别并发送；`Esc` 或“停”按钮可取消录音/识别。模型未就绪时，回复朗读会等待加载完成，停止或换对话后不会重播旧回复。
 
 免按键说话默认关闭。右键塔菲或托盘 →“免按键说话”→“喊‘塔菲’再说”，之后可说“塔菲，今天天气怎么样”。回复结束后 8 秒内可以直接接着说。它复用当前的本地 SenseVoice 与 `tts` 配置，兼容原版 9880 和已配置的 2.3 / 9881；切换监听模式不会更换音色。模型生成、播放和回声保护期间暂停监听；点“停”或 × 可停止朗读。
 
@@ -136,7 +136,7 @@ npm run verify:package
 
 安装版包含 Electron、Claude SDK 及其原生执行文件、SenseVoice 的 Node 原生模块，运行桌宠无需另开 Node 终端。它仍使用同一份 `%APPDATA%\agent-taffy` 配置与识别模型，并从已配置的位置查找宠物素材。
 
-**安装版不包含 Python、TTS 权重或部署脚本，也不会自动启动模型服务。** 首次先完成上面的模型部署；电脑重启后先在源码目录执行 `npm.cmd run tts:start -- -Background`，再双击图标。配置使用 9881 的 2.3 测试版时，则先执行 `npm.cmd run tts:v23:start -- -Background`。更新安装包只更新桌宠程序，不会重启已运行的 Python 服务。
+安装版包含两份受控启动脚本和两份服务入口，双击后自动启动/复用已部署的本地塔菲。它不包含 Python、模型权重或安装/下载脚本；首次仍需完成上面的模型部署。加载时显示准备提示，朗读会等待就绪。已有健康且匹配的服务会复用，不会停止未知端口占用者；退出桌宠后后台模型继续运行。
 
 构建输出与由本机素材生成的图标均在 `.gitignore` 中；源码提交不会带入安装包、模型权重、配置或密钥。
 
@@ -168,7 +168,13 @@ Remove-Item Env:TAFFY_TTS_URL
 npm start
 ```
 
-每次启动服务都要传入相同的目录和端口。**`start:local` 固定使用默认目录与 9880，不会读取自定义安装参数**；自定义部署应先明确启动服务，再运行 `npm start`。
+手动运行 `tts:start` 时仍要传入相同目录与端口。`tts:setup` 现在会在 HTTP 配置的 `localService` 保存版本、安装目录和设备，桌宠（包括 `start:local` 与安装版）会使用这些参数自动准备服务。旧版自定义配置可补上：
+
+```json
+"localService": { "version": "original", "dataDir": "D:\\TaffyTTS", "device": "auto" }
+```
+
+2.3 测试版使用 `"localService": { "version": "2.3", "device": "auto" }`（目录默认 `tts-v23`）。其他自定义端口不会推断模型版本，需明确配置；远程服务和 `localService: false` 不会自动启动本地进程。服务启动仍需要该目录中的既有 venv 和固定版本模型，不会自动安装 Python 或更换音色。
 
 `-DataDir` 仅改变 Taffy 的 venv、权重和日志位置。配置仍在 `%APPDATA%\agent-taffy\config.json`，SenseVoice 仍使用默认识别模型目录。
 

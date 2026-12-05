@@ -13,6 +13,7 @@ import { createStt, encodeWav, type SttProvider } from "./stt/index.js";
 import { createWakeDetector } from "./stt/wake.js";
 import { transcribeWithWake } from "./stt/wake-input.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
+import { LocalTaffyServiceManager } from "./tts/local-service.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -27,6 +28,9 @@ let tray: Tray | null = null;
 let cfg: AppConfig;
 let agent: TaffyAgent;
 let tts: TtsProvider;
+let localTts: LocalTaffyServiceManager;
+let voiceSetupVersion = 0;
+let closing = false;
 let stt: SttProvider;
 let wakeDetector: ReturnType<typeof createWakeDetector>;
 let speech: AbortController | null = null;
@@ -310,15 +314,38 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 let fallbackNoted = false;
 function setupTts() {
+  voiceSetupVersion++;
   fallbackNoted = false;
   stopSpeech();
   tts?.dispose?.();
-  tts = createTts(cfg.tts, ROOT, (err) => {
+  const selected = cfg.tts;
+  tts = createTts(selected, ROOT, (err) => {
     console.warn("[tts] 自定义语音出错，改用默认音色：", err);
     if (!fallbackNoted) {
       fallbackNoted = true; // 每次加载只提示一次，免得刷屏
       send("bubble:note", `自定义语音出错，先用默认音色顶上：${errMsg(err)}`);
     }
+  }, () => localTts.ensure(selected));
+}
+
+/** 窗口先出现，后台加载模型；马上说话时由 provider 等待同一份启动任务。 */
+function prepareTtsService() {
+  const version = voiceSetupVersion;
+  const selected = cfg.tts;
+  try {
+    if (!localTts.plan(selected)) return;
+  } catch (error) {
+    send("bubble:note", `本地语音设置有误：${errMsg(error)}`);
+    return;
+  }
+  send("bubble:note", "正在准备塔菲语音，模型加载需要一点时间…");
+  void localTts.ensure(selected).then(() => {
+    if (!closing && voiceSetupVersion === version) {
+      if (!speech) send("tts:status", null);
+      send("bubble:note", "塔菲语音已就绪。");
+    }
+  }).catch((error) => {
+    if (!closing && voiceSetupVersion === version) send("bubble:note", `塔菲语音启动失败：${errMsg(error)}`);
   });
 }
 
@@ -412,6 +439,7 @@ function reloadVoice() {
   send("voice:config", voiceConfig());
   prepareWake();
   send("bubble:note", `语音设置已重新加载（朗读：${cfg.tts.provider}，语音输入：${cfg.stt.provider}）`);
+  prepareTtsService();
   void speak("语音设置已经更新啦，听听看～", true);
 }
 
@@ -616,11 +644,16 @@ if (!gotSingleInstanceLock) app.exit(0);
 app.on("second-instance", () => {
   win?.show();
   send("open-input");
+  if (localTts && !closing) prepareTtsService();
 });
 
 app.whenReady().then(() => {
   if (!gotSingleInstanceLock) return;
   cfg = loadConfig();
+  localTts = new LocalTaffyServiceManager({
+    baseDir: ROOT,
+    localAppData: process.env.LOCALAPPDATA || path.resolve(app.getPath("appData"), "..", "Local"),
+  });
   actionLog = new ActionLog(path.join(app.getPath("userData"), "actions.log"));
   const persona = fs.readFileSync(path.join(ROOT, "prompts", "taffy.md"), "utf8");
   memory = new MemoryStore(path.join(app.getPath("userData"), "memory.json"));
@@ -651,6 +684,7 @@ app.whenReady().then(() => {
   win?.webContents.once("did-finish-load", () => {
     registerVoiceHotkey();
     prepareWake();
+    prepareTtsService();
   });
 
   // 之前下载过识别模型的话，后台提前加载，第一次说话更快
@@ -658,8 +692,11 @@ app.whenReady().then(() => {
 });
 
 app.on("will-quit", () => {
+  closing = true;
+  voiceSetupVersion++;
   stopSpeech();
   tts?.dispose?.();
+  localTts?.dispose();
   agent?.dispose();
   globalShortcut.unregisterAll();
 });
