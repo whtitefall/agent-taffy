@@ -12,7 +12,19 @@ export interface SttCommonConfig {
   silenceMs?: number;
   /** 一次最长录多少秒，默认 30 */
   maxSeconds?: number;
+  /**
+   * 免按键说话：push（默认，按快捷键或 🎤 才录音）、wake（麦克风常开，喊唤醒词再说）、
+   * always（麦克风常开，听到的每句话都发给她）。在托盘或右键菜单里切换
+   */
+  listenMode?: ListenMode;
+  /** wake 模式的唤醒词，默认 ["塔菲"]（“塔菲”另外认几个常见的同音写法） */
+  wakeWords?: string[];
+  /** 喊她开始的对话，她回完后多少秒内接着说不用再喊唤醒词，默认 8 */
+  followUpSeconds?: number;
 }
+
+export type ListenMode = "push" | "wake" | "always";
+export const LISTEN_MODES: ListenMode[] = ["push", "wake", "always"];
 
 export type SttProviderConfig =
   | { provider: "none" }
@@ -63,6 +75,9 @@ export const DEFAULT_STT_COMMON: Required<SttCommonConfig> = {
   hotkey: "Alt+V",
   silenceMs: 1200,
   maxSeconds: 30,
+  listenMode: "push",
+  wakeWords: ["塔菲"],
+  followUpSeconds: 8,
 };
 
 export const DEFAULT_STT: SttConfig = {

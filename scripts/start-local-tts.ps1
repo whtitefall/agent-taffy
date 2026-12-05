@@ -20,7 +20,10 @@ function Read-Health {
     } catch { return $null }
     finally { $client.Dispose() }
 }
-function Is-Taffy($Health) { return $Health -and $Health.service -eq "agent-taffy-tts" }
+function Is-Taffy($Health) {
+    # The original service has no model_version; versioned adapters use another model.
+    return $Health -and $Health.service -eq "agent-taffy-tts" -and -not $Health.model_version
+}
 function Assert-RequestedDevice($Health) {
     if (($Device -eq "cuda" -and $Health.device -notlike "cuda*") -or ($Device -eq "cpu" -and $Health.device -ne "cpu")) {
         throw "Taffy already uses $($Health.device); stop it or choose another -Port to use -Device $Device."

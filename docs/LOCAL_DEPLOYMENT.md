@@ -110,6 +110,10 @@ npm run start:local
 
 它会复用已就绪的本地服务，再 build 并启动 Electron。窗口位于屏幕右下角，`Alt+T` 打字，`Alt+V` 语音输入。语音输入停顿约 1.2 秒后自动识别并发送；`Esc` 或“停”按钮可取消录音/识别。回复由本地 Taffy 朗读。
 
+免按键说话默认关闭。右键塔菲或托盘 →“免按键说话”→“喊‘塔菲’再说”，之后可说“塔菲，今天天气怎么样”。回复结束后 8 秒内可以直接接着说。它复用当前的本地 SenseVoice 与 `tts` 配置，兼容原版 9880 和已配置的 2.3 / 9881；切换监听模式不会更换音色。模型生成、播放和回声保护期间暂停监听；点“停”或 × 可停止朗读。
+
+`npm run voice:handsfree:check` 可检查真实 Taffy 合成 → SenseVoice → 模拟“一直听”发送 → 塔菲回复音频与播放期间暂停/恢复监听。该检查读取已有的本地语音地址，不修改配置，不采集麦克风，也不请求 Claude。唤醒词路由由单元测试覆盖，真人麦克风叫名与实际聊天仍需下面的人工验收；合成音频中的“塔菲”可能被识别成“他们”等其他词，这些常见词不会用于宽松唤醒匹配。
+
 首次人工验收时，应确认麦克风能录到用户的声音、识别文字符合实际、能收到 Claude 回复且扬声器正常播放。自动检查不会采集真实麦克风或调用 Claude。
 
 ## 双击启动的 Windows 安装版
@@ -147,12 +151,12 @@ npm start
 
 ## 自定义目录、端口和识别模型
 
-例如将 Taffy 安装到其他磁盘，监听 9881：
+例如将 Taffy 安装到其他磁盘，监听 9890（9881 留给 2.3 测试版）：
 
 ```powershell
-npm.cmd run tts:setup -- -DataDir "D:\TaffyTTS" -Port 9881
-npm.cmd run tts:start -- -DataDir "D:\TaffyTTS" -Port 9881 -Background
-$env:TAFFY_TTS_URL = "http://127.0.0.1:9881/tts"
+npm.cmd run tts:setup -- -DataDir "D:\TaffyTTS" -Port 9890
+npm.cmd run tts:start -- -DataDir "D:\TaffyTTS" -Port 9890 -Background
+$env:TAFFY_TTS_URL = "http://127.0.0.1:9890/tts"
 npm run voice:check
 Remove-Item Env:TAFFY_TTS_URL
 npm start
@@ -165,7 +169,7 @@ npm start
 若把 SenseVoice 单独放到其他目录，在 `stt.modelDir` 填写该目录，里面需要 `tokens.txt` 与 `model.int8.onnx`（或 `model.onnx`）。`voice:check` 不读取桌宠配置，需单独传入：
 
 ```powershell
-$env:TAFFY_TTS_URL = "http://127.0.0.1:9881/tts"
+$env:TAFFY_TTS_URL = "http://127.0.0.1:9890/tts"
 npm.cmd run voice:check -- --model-dir "D:\SenseVoice"
 Remove-Item Env:TAFFY_TTS_URL
 ```

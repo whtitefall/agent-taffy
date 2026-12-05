@@ -47,9 +47,11 @@ The default start command does not remember custom `-DataDir` or `-Port`. Use th
 - `npm run typecheck`: TypeScript checks.
 - `npm test`: offline unit and recording lifecycle regression tests.
 - `npm run voice:check`: real model check, no Claude request or real microphone recording.
+- `npm run voice:handsfree:check`: real local Taffy/SenseVoice with the renderer's hands-free routing and playback guards; no microphone, Claude request or configuration changes.
 - `npm run dist` builds the Windows installer; `npm run verify:package` checks the packaged runtime and its native dependencies. The installer starts the pet only; Python TTS remains a separately deployed service.
 - Keep local Taffy `fallback: false` unless the user selects another behavior; failure should not silently change the configured voice.
 - Preserve cancellation across microphone permission requests, AudioWorklet startup, transcription, new conversations and typed input.
+- Hands-free recognition must discard pending audio/results on voice configuration changes and new conversations, and pause through TTS generation, playback and the echo guard after playback stops.
 - Keep microphone permission scoped to audio in the pet window.
 - Model downloads use pinned revisions and hashes. Preserve their verification and keep model/Python files out of commits.
 - After code changes, restart the relevant process; existing Electron/Python processes do not reload source automatically.

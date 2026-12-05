@@ -49,6 +49,34 @@ body {
   line-height: 1.5;
   user-select: text;
 }
+/* 右上角的 × 关闭按钮 */
+#bubble-close {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 16px;
+  line-height: 22px;
+  cursor: pointer;
+  opacity: 0.8;
+  user-select: none;
+}
+#bubble-close:hover {
+  opacity: 1;
+  color: var(--accent);
+  background: rgba(232, 106, 166, 0.15);
+}
+#heard,
+#bubble-text {
+  padding-right: 16px;
+}
 #bubble::after {
   content: "";
   position: absolute;
