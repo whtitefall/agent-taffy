@@ -152,6 +152,7 @@ function buildTrayMenu() {
       ],
     },
     { label: "开始新对话", click: () => newConversation() },
+    { label: "信任塔菲（操作不再弹窗确认）", type: "checkbox", checked: cfg.trustMode, click: (item) => setTrustMode(item.checked) },
     { type: "separator" },
     { label: "试听语音", click: () => void speak("哼哼，本小姐的声音怎么样？这是一句试听。", true) },
     { label: "重新加载语音设置", click: () => reloadVoice() },
@@ -161,6 +162,18 @@ function buildTrayMenu() {
     { type: "separator" },
     { label: "退出塔菲", click: () => app.quit() },
   ]);
+}
+
+/** 托盘/右键菜单或确认框里切换信任模式，记进配置文件 */
+function setTrustMode(on: boolean) {
+  if (cfg.trustMode === on) return;
+  cfg.trustMode = on;
+  saveConfig(cfg);
+  refreshTrayMenu();
+  send(
+    "bubble:note",
+    on ? "信任模式已打开：本小姐做事不再弹窗问你啦" : "信任模式已关闭：运行命令、改文件前会先问你",
+  );
 }
 
 function newConversation() {
@@ -433,14 +446,15 @@ function registerIpc() {
         win.show();
         const { response } = await dialog.showMessageBox(win, {
           type: "question",
-          buttons: ["允许", "拒绝"],
+          buttons: ["允许", "拒绝", "总是允许（不再询问）"],
           defaultId: 1,
           cancelId: 1,
           title: "塔菲想要执行操作",
           message: "塔菲想要执行下面的操作，可以吗？",
-          detail: describeTool(toolName, input),
+          detail: `${describeTool(toolName, input)}\n\n选“总是允许”会打开信任模式，可以在右键菜单里关掉。`,
         });
-        return response === 0 && version === conversationVersion;
+        if (response === 2) setTrustMode(true);
+        return (response === 0 || response === 2) && version === conversationVersion;
       },
     });
   });

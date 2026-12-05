@@ -25,6 +25,11 @@ export interface AppConfig {
   tts: TtsConfig;
   /** 语音输入（语音转文字） */
   stt: SttConfig;
+  /**
+   * 信任模式：塔菲用工具（运行命令、打开浏览器、改文件等）时不再弹窗确认，直接执行。
+   * 这不是 Windows 管理员权限，她仍然只拥有你当前账户的权限。
+   */
+  trustMode: boolean;
   /** 记住的会话 ID，用于下次启动续聊 */
   sessionId?: string;
 }
@@ -38,6 +43,7 @@ const DEFAULTS: AppConfig = {
   workDir: "",
   tts: DEFAULT_LOCAL_TTS,
   stt: DEFAULT_STT,
+  trustMode: true,
 };
 
 export function configPath(): string {

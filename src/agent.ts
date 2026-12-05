@@ -63,7 +63,8 @@ export class TaffyAgent {
           abortController: this.abort,
           env: authEnv(this.cfg.auth),
           canUseTool: async (toolName, input): Promise<PermissionResult> => {
-            const ok = await h.askPermission(toolName, input);
+            // 信任模式：不打扰主人，直接执行（每一步仍会在气泡里显示正在做什么）
+            const ok = this.cfg.trustMode || (await h.askPermission(toolName, input));
             return ok
               ? { behavior: "allow", updatedInput: input }
               : { behavior: "deny", message: "主人拒绝了这个操作" };
