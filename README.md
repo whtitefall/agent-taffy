@@ -165,6 +165,18 @@ npm.cmd run tts:start -- -Background -Device cuda
 
 本仓库不包含模型权重，权重保存在本机应用数据目录。
 
+### 独立测试 Bert-VITS2 2.3
+
+较新的 `MelodyYuuka/Taffy-Bert` / `G_11100.pth` 可在单独的环境和端口测试，不改写现有桌宠语音配置：
+
+```powershell
+npm run tts:v23:setup
+npm.cmd run tts:v23:start -- -Background
+npm run voice:v23:check
+```
+
+测试版默认监听 `127.0.0.1:9881`，环境和权重位于 `%LOCALAPPDATA%\agent-taffy\tts-v23`。当前适配只启用中文，支持辅助风格文本；日英模型不在此安装范围。部署、同文性能对比及试听方法见 [2.3 测试手册](docs/TAFFY_V23_TEST.md)。
+
 ## 语音输入
 
 按 `Alt+V`（或点输入框旁的 🎤）开始说话，说完停顿一下会自动结束、识别成文字发给塔菲。气泡顶上会显示识别出来的话。

@@ -7,7 +7,7 @@ import { createStt } from "../dist/stt/index.js";
 import { createTts } from "../dist/tts/index.js";
 
 const { values } = parseArgs({
-  options: { file: { type: "string" }, text: { type: "string" }, expect: { type: "string" }, "model-dir": { type: "string" } },
+  options: { file: { type: "string" }, text: { type: "string" }, expect: { type: "string" }, url: { type: "string" }, "model-dir": { type: "string" } },
 });
 const baseDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dataDir = path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "agent-taffy");
@@ -58,7 +58,7 @@ try {
   if (audioPath) {
     wav = await readFile(audioPath);
   } else {
-    const url = process.env.TAFFY_TTS_URL || "http://127.0.0.1:9880/tts";
+    const url = values.url || process.env.TAFFY_TTS_URL || "http://127.0.0.1:9880/tts";
     tts = createTts({ provider: "http", url, body: { text: "{text}" }, timeoutMs: 120000, fallback: false }, baseDir);
     console.log(`本地语音合成：${url}`);
     console.log(`原文：${text}`);
