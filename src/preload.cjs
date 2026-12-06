@@ -9,6 +9,11 @@ const on = (channel) => (cb) => {
 
 contextBridge.exposeInMainWorld("taffy", {
   getPet: () => ipcRenderer.invoke("pet:get"),
+  getOpeningGreeting: () => ipcRenderer.invoke("greeting:get"),
+  acceptOpeningGreeting: (token) => ipcRenderer.send("greeting:accept", token),
+  cancelOpeningGreeting: (token) => ipcRenderer.send("greeting:cancel", token),
+  onOpeningGreetingRequested: on("greeting:requested"),
+  onOpeningGreetingCancelled: on("greeting:cancelled"),
   setIgnoreMouse: (ignore) => ipcRenderer.send("mouse:ignore", ignore),
   dragStart: (x, y) => ipcRenderer.send("drag:start", x, y),
   dragMove: (x, y) => ipcRenderer.send("drag:move", x, y),

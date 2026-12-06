@@ -10,6 +10,7 @@ if (process.argv.includes("--wake")) assert.ok(process.argv[3] && process.argv[3
 const appRoot = path.join(path.dirname(executable), "resources", "app");
 for (const name of ["package.json", "dist/main.js", "dist/stt/index.js", "dist/stt/wake.js", "dist/stt/wake-input.js", "src/preload.cjs",
   "dist/memory.js", "dist/memory-tools.js", "dist/desktop/helper.js", "dist/desktop/server.js",
+  "dist/greeting.js", "dist/greeting-session.js",
   "renderer/index.html", "renderer/renderer.js", "renderer/pcm-worklet.js",
   "renderer/memory.html", "renderer/memory.js", "renderer/memory.css", "prompts/taffy.md",
   "dist/tts/local-service.js", "dist/tts/ready.js",
@@ -45,11 +46,26 @@ const probe = String.raw`
   const version = execFileSync(claude, ['--version'], {encoding:'utf8', windowsHide:true, timeout:20000}).trim();
   const result = {electron:process.versions.electron, node:process.version, sdk:version, nativeSttLoaded:true};
   const memoryModule = await import(pathToFileURL(path.join(root, 'dist/memory.js')).href);
+  const greetingModule = await import(pathToFileURL(path.join(root, 'dist/greeting.js')).href);
+  const greetingSession = await import(pathToFileURL(path.join(root, 'dist/greeting-session.js')).href);
   const memoryTools = await import(pathToFileURL(path.join(root, 'dist/memory-tools.js')).href);
   const desktopTools = await import(pathToFileURL(path.join(root, 'dist/desktop/server.js')).href);
   const temporary = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agent-taffy-package-features-'));
   try {
     const store = new memoryModule.MemoryStore(path.join(temporary, 'memory.json'));
+    const greetings = new greetingModule.GreetingStore(path.join(temporary, 'greeting.json'));
+    const first = greetings.next();
+    const next = greetings.next();
+    assert.ok(first.text && next.text && first.text !== next.text);
+    const spoken = [];
+    const greeting = new greetingSession.OpeningGreetingSession({
+      next:() => next, canOffer:() => true, speak:(text) => spoken.push(text), stopSpeech:() => {},
+    });
+    const offer = greeting.offer();
+    assert.ok(greeting.accept(offer.token));
+    assert.deepEqual(spoken, [next.text]);
+    assert.equal(greeting.accept(offer.token), false);
+    result.openingGreetingLoaded = true;
     assert.ok(memoryTools.memoryTools(store).some(tool => tool.name === 'remember'));
     assert.ok(memoryTools.createMemoryServer(store, () => false));
     const backend = {request:async () => {throw new Error('Desktop input is disabled in package verification');}};
@@ -58,6 +74,7 @@ const probe = String.raw`
     result.featureServersLoaded = true;
   } finally {
     fs.rmSync(path.join(temporary, 'memory.json'), {force:true});
+    fs.rmSync(path.join(temporary, 'greeting.json'), {force:true});
     fs.rmdirSync(temporary);
   }
   if (process.env.TAFFY_PACKAGED_SAMPLE) {

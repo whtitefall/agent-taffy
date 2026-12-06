@@ -28,7 +28,8 @@ export function createRenderer(options = {}) {
   const elements = new Map();
   const contexts = [];
   const worklets = [];
-  const calls = { media: 0, speechStops: 0, cancel: 0, sent: [], transcribe: [], audio: [], menu: 0, showPet: 0, tray: [] };
+  const calls = { media: 0, speechStops: 0, cancel: 0, sent: [], transcribe: [], audio: [], menu: 0, showPet: 0, tray: [],
+    greetingRequests: 0, greetingAccepted: [], greetingCancelled: [] };
   const clock = { now: 1_000_000, timers: new Map(), nextId: 0 };
 
   class Element {
@@ -58,7 +59,8 @@ export function createRenderer(options = {}) {
       for (const callback of this.listeners.get(name) ?? []) callback(e);
       return e;
     }
-    getContext() { return { clearRect() {}, drawImage() {}, save() {}, restore() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, fillText() {} }; }
+    getContext() { return { clearRect() {}, drawImage() {}, save() {}, restore() {}, beginPath() {}, arc() {}, fill() {}, stroke() {}, fillText() {},
+      getImageData: () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }) }; }
     matches(selector) { return selector === ":hover" ? this.hovered : false; }
     focus() {}
     blur() {}
@@ -93,7 +95,13 @@ export function createRenderer(options = {}) {
     }
   }
   const api = new Proxy({
-    getPet: () => new Promise(() => {}),
+    getPet: () => options.getPet?.() ?? new Promise(() => {}),
+    getOpeningGreeting: () => {
+      calls.greetingRequests++;
+      return options.getOpeningGreeting?.(calls.greetingRequests) ?? Promise.resolve(null);
+    },
+    acceptOpeningGreeting: (token) => calls.greetingAccepted.push(token),
+    cancelOpeningGreeting: (token) => calls.greetingCancelled.push(token),
     setIgnoreMouse() {},
     stopSpeech: () => { calls.speechStops++; },
     cancel: () => { calls.cancel++; },
@@ -121,8 +129,9 @@ export function createRenderer(options = {}) {
     }
     pause() { this.paused = true; }
     addEventListener(name, callback) { this.listeners.set(name, callback); }
-    play() { return Promise.resolve(); }
+    play() { return options.playAudio?.() ?? Promise.resolve(); }
     end() { this.listeners.get("ended")?.(); }
+    error() { this.listeners.get("error")?.(); }
   }
   const context = vm.createContext({
     window: { taffy: api, addEventListener: (name, fn) => windowEvents.set(name, fn) },
@@ -134,6 +143,7 @@ export function createRenderer(options = {}) {
     AudioContext: Context,
     AudioWorkletNode: Worklet,
     Audio: FakeAudio,
+    Image: class { decode() { return options.decodeImage?.() ?? Promise.resolve(); } },
     URL: { createObjectURL: () => "fake-audio-url", revokeObjectURL() {} },
     Blob, atob, Uint8Array, Float32Array,
     Date: { now: () => clock.now },

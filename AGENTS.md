@@ -18,6 +18,7 @@
 - `src/desktop/` uses an owned Windows helper process. Cancellation, disabling desktop control and request timeouts must stop pending input; tests use fake transports and must not type on the user's desktop.
 - `src/tts/` sends text to the local Taffy HTTP service.
 - `src/tts/local-service.ts` starts/reuses the configured local model after the window loads; synthesis waits through `ready.ts` with caller-specific cancellation. Cancelling speech does not stop the shared background model.
+- `src/greeting.ts` selects local contextual opening lines and saves recent IDs/time in userData `greeting.json`. `greeting-session.ts` and the renderer acknowledge an idle opening before using the normal TTS path; preserve token checks and cancellation so late greetings never interrupt input, recording or replies. Greetings must not call Claude or reset conversation state.
 - `scripts/taffy-local-server.py` loads the pinned upstream Taffy generator and BERT once, using CUDA or CPU.
 - Default service: `http://127.0.0.1:9880`, health at `/health`, PCM16 WAV at `POST /tts`.
 

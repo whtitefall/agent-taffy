@@ -25,6 +25,72 @@ let afterOnce = "idle"; // 一次性动作（跳、挥手、失败）播完后�
 let busy = false;
 let generatingSpeech = false;
 let playingSpeech = false;
+let openingReady = false;
+let unloading = false;
+let openingVersion = 0;
+let openingRequest = null;
+let openingToken = null;
+let openingStatusToken = null;
+
+function openingIdle() {
+  return !busy && !voiceInputActive() && !listener?.segment && !listener?.transcribing &&
+    !generatingSpeech && !playingSpeech && !input.value.trim() && !quiet;
+}
+
+function releaseOpeningGreeting(token) {
+  if (openingToken === token) openingToken = null;
+  if (openingStatusToken === token) openingStatusToken = null;
+}
+
+function cancelOpeningGreeting(notify = true) {
+  openingVersion++;
+  openingRequest = null;
+  const token = openingToken;
+  openingToken = null;
+  if (token === null) return;
+  if (notify) api.cancelOpeningGreeting(token);
+  if (currentAudio?.greetingToken === token) stopAudio();
+  if (openingStatusToken === token) {
+    openingStatusToken = null;
+    generatingSpeech = false;
+    voiceLine.textContent = "";
+    voiceLine.classList.add("hidden");
+    updateStopButton();
+  }
+}
+
+async function requestOpeningGreeting() {
+  if (unloading || !openingReady || openingRequest || openingToken !== null || !openingIdle()) return;
+  const version = ++openingVersion;
+  const voice = voiceVersion;
+  const pending = Promise.resolve().then(() => api.getOpeningGreeting());
+  openingRequest = pending;
+  try {
+    const offer = await pending;
+    if (!offer) return;
+    if (version !== openingVersion || voice !== voiceVersion || !openingIdle()) {
+      api.cancelOpeningGreeting(offer.token);
+      return;
+    }
+    setBubbleText(offer.text);
+    setState("waving", { thenState: "idle" });
+    readUntil = Date.now() + readingTime(offer.text);
+    autoHide(readingTime(offer.text));
+    if (offer.voiceEnabled) {
+      openingToken = offer.token;
+      openingStatusToken = offer.token;
+      generatingSpeech = true;
+      updateStopButton();
+    }
+    api.acceptOpeningGreeting(offer.token);
+  } catch (error) {
+    console.warn("[greeting] 启动问候读取失败", error);
+  } finally {
+    if (openingRequest === pending) openingRequest = null;
+  }
+}
+api.onOpeningGreetingRequested(() => void requestOpeningGreeting());
+api.onOpeningGreetingCancelled(() => cancelOpeningGreeting(false));
 
 function updateStopButton() {
   stopBtn.classList.toggle("hidden", !busy && !generatingSpeech && !playingSpeech && !voiceInputActive());
@@ -252,6 +318,7 @@ inputRow.addEventListener("submit", (e) => {
 input.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeInput();
 });
+input.addEventListener("input", () => cancelOpeningGreeting());
 stopBtn.addEventListener("click", () => {
   endFollowUp();
   cancelVoiceInput();
@@ -271,22 +338,26 @@ function finishTurn() {
 
 api.onState((s) => setState(s));
 api.onDelta((d) => {
+  cancelOpeningGreeting();
   bubbleText.textContent += d;
   bubbleText.scrollTop = bubbleText.scrollHeight;
   if (!quiet) showBubble();
 });
 api.onTool((desc) => {
+  cancelOpeningGreeting();
   toolLine.textContent = "🔧 " + desc;
   toolLine.classList.remove("note");
   toolLine.classList.remove("hidden");
   if (!quiet) showBubble();
 });
 api.onDone((full) => {
+  cancelOpeningGreeting();
   if (!bubbleText.textContent && full) setBubbleText(full, { show: !quiet });
   finishTurn();
   setState("jumping", { thenState: "idle" });
 });
 api.onError((msg) => {
+  cancelOpeningGreeting();
   setBubbleText((bubbleText.textContent ? bubbleText.textContent + "\n" : "") + msg, { show: !quiet });
   finishTurn();
   setState("failed", { thenState: "idle" });
@@ -326,9 +397,11 @@ function showNote(t) {
 let currentAudio = null;
 function stopAudio() {
   if (currentAudio) {
+    const token = currentAudio.greetingToken;
     currentAudio.pause();
     URL.revokeObjectURL(currentAudio.src);
     currentAudio = null;
+    if (token !== undefined) releaseOpeningGreeting(token);
     // 自然结束、点停和切换回复都要留一点时间让扬声器回声消失。
     hearAfter = performance.now() + HANDS_FREE.echoGuardMs;
   }
@@ -336,7 +409,18 @@ function stopAudio() {
   updateStopButton();
 }
 api.onAudioStop(stopAudio);
-api.onAudioStatus((message) => {
+api.onAudioStatus((message, greetingToken) => {
+  const greeting = greetingToken !== undefined && greetingToken !== null;
+  if (greeting) {
+    if (greetingToken !== openingToken) return;
+    if (voiceInputActive() || quiet) return cancelOpeningGreeting();
+    openingStatusToken = greetingToken;
+  } else if (message) {
+    cancelOpeningGreeting();
+  } else if (openingToken !== null) {
+    // speak() starts with an unowned stop/null before this greeting's status.
+    return;
+  }
   if (voiceInputActive()) message = null;
   if (quiet && message) {
     // 主人关掉了气泡：这一轮不朗读，顺便取消还在生成的语音
@@ -344,6 +428,7 @@ api.onAudioStatus((message) => {
     message = null;
   }
   generatingSpeech = message === "正在生成语音…";
+  if (greeting && message && !generatingSpeech) releaseOpeningGreeting(greetingToken);
   updateStopButton();
   voiceLine.textContent = message || "";
   voiceLine.classList.toggle("hidden", !message);
@@ -352,13 +437,18 @@ api.onAudioStatus((message) => {
     autoHide();
   }
 });
-api.onAudio(({ b64, mime }) => {
+api.onAudio(({ b64, mime, greetingToken }) => {
+  const greeting = greetingToken !== undefined && greetingToken !== null;
+  if (greeting && greetingToken !== openingToken) return;
+  if (!greeting) cancelOpeningGreeting();
   // 正在录音或识别时不播放（会被录进去），主人关掉了气泡也不读
   if (voiceInputActive() || quiet) return;
   stopAudio();
+  if (greeting) openingToken = greetingToken;
   const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
   const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
   currentAudio = new Audio(url);
+  if (greeting) currentAudio.greetingToken = greetingToken;
   playingSpeech = true;
   updateStopButton();
   const audio = currentAudio;
@@ -368,14 +458,16 @@ api.onAudio(({ b64, mime }) => {
     // 读完再留几秒（长回复按阅读时间）就收起气泡
     if (!bubble.classList.contains("hidden")) autoHide(Math.max(AFTER_SPEECH_MS, readUntil - Date.now()));
   }, { once: true });
-  audio.play().catch((error) => {
+  const playbackFailed = (error) => {
     if (currentAudio !== audio) return;
     stopAudio();
-    voiceLine.textContent = `语音播放失败：${error.message}`;
+    voiceLine.textContent = `语音播放失败：${error?.message || "音频无法播放"}`;
     voiceLine.classList.remove("hidden");
     showBubble();
     autoHide();
-  });
+  };
+  audio.addEventListener("error", playbackFailed, { once: true });
+  audio.play().catch(playbackFailed);
 });
 
 
@@ -414,6 +506,7 @@ function releaseRecording(r) {
 }
 
 function cancelVoiceInput(resetState = true) {
+  cancelOpeningGreeting();
   voiceVersion++;
   if (listener) dropHeard(listener);
   startingListening = false;
@@ -433,14 +526,16 @@ function setHeard(text) {
   heard.classList.toggle("hidden", !text);
 }
 
-function applyVoiceConfig(c) {
+function applyVoiceConfig(c, { deferHandsFree = false } = {}) {
   // 常开麦克风的识别和已截下的半句话也属于旧设置，不能带到新模式里。
   cancelVoiceInput();
   endFollowUp();
   voiceCfg = { ...voiceCfg, ...(c || {}) };
   micBtn.title = `语音输入 (${voiceCfg.hotkey})`;
   micBtn.classList.toggle("hidden", !voiceCfg.enabled);
-  if (handsFreeWanted()) void startHandsFree();
+  if (handsFreeWanted()) {
+    if (!deferHandsFree) void startHandsFree();
+  }
   else stopHandsFree();
 }
 
@@ -454,6 +549,7 @@ async function startListening() {
   if (voiceInputActive()) return;
   if (!voiceCfg.enabled) return showNote("语音输入已关闭（配置里 stt.provider 为 none）");
   if (busy) return showNote("塔菲还在忙上一件事，等她说完再叫她吧");
+  cancelOpeningGreeting();
   quiet = false;
   endFollowUp();
   if (listener) dropHeard(listener);
@@ -635,6 +731,7 @@ window.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && voiceInputActive()) cancelVoiceInput();
 });
 window.addEventListener("beforeunload", () => {
+  unloading = true;
   cancelVoiceInput(false);
   stopHandsFree();
   stopAudio();
@@ -880,6 +977,7 @@ function handsFreeSend(text) {
 
 /** 只喊了名字：应一声，接下来几秒直接说就行 */
 function wakeOnly() {
+  cancelOpeningGreeting();
   api.showPet();
   chime();
   quiet = false;
@@ -1058,23 +1156,44 @@ function scaledSquare(source, crop, size) {
 
 // ---------- 启动 ----------
 (async () => {
+  const initialOpening = openingVersion;
+  const initialVoice = voiceVersion;
   const info = await api.getPet();
+  const untouched = initialOpening === openingVersion && initialVoice === voiceVersion;
   anims = info.animations;
-  applyVoiceConfig(info.voice);
+  // Decide the opening before the always-on mic can begin a background segment.
+  // Once accepted, generatingSpeech pauses hands-free through model loading.
+  applyVoiceConfig(info.voice, { deferHandsFree: true });
+  const initializedOpening = openingVersion;
+  const initializedVoice = voiceVersion;
   cell = info.cell;
   canvas.width = Math.round(cell.w * info.scale);
   canvas.height = Math.round(cell.h * info.scale);
-  if (info.pet) {
-    const img = new Image();
-    img.src = info.pet.sheet;
-    await img.decode();
-    sheet = img;
-    void sendTrayIcon(img);
-    setState("waving", { thenState: "idle" });
-    setBubbleText("哼哼，王牌塔菲驾到！点我就可以和本小姐说话哦～");
-    autoHide(8000);
-  } else {
-    setState("idle");
-    setBubbleText("没找到宠物包呢……把 Codex 宠物包（pet.json + spritesheet.webp）放到 pets/ace-taffy 目录，或者在配置文件里设置 petDir：\n" + info.configPath);
+  try {
+    if (info.pet) {
+      const img = new Image();
+      img.src = info.pet.sheet;
+      try { await img.decode(); }
+      catch (error) {
+        if (untouched && initializedOpening === openingVersion && initializedVoice === voiceVersion && openingIdle()) {
+          showNote("宠物图片加载失败：" + ((error && error.message) || error));
+        }
+        return;
+      }
+      sheet = img;
+      if (!unloading) scheduleFrame(0); // Draw the current state even when an opening was cancelled.
+      void sendTrayIcon(img);
+      openingReady = true;
+      if (untouched && initializedOpening === openingVersion && initializedVoice === voiceVersion) {
+        await requestOpeningGreeting();
+      }
+    } else {
+      if (untouched && initializedOpening === openingVersion && initializedVoice === voiceVersion && openingIdle()) {
+        setState("idle");
+        setBubbleText("没找到宠物包呢……把 Codex 宠物包（pet.json + spritesheet.webp）放到 pets/ace-taffy 目录，或者在配置文件里设置 petDir：\n" + info.configPath);
+      }
+    }
+  } finally {
+    if (!unloading && handsFreeWanted()) void startHandsFree();
   }
 })();

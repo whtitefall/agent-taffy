@@ -6,6 +6,8 @@ import { TaffyAgent } from "./agent.js";
 import { configPath, loadConfig, saveConfig, type AppConfig } from "./config.js";
 import { ActionLog } from "./safety.js";
 import { MemoryStore } from "./memory.js";
+import { GreetingStore } from "./greeting.js";
+import { OpeningGreetingSession } from "./greeting-session.js";
 import { MEMORY_SERVER } from "./memory-tools.js";
 import { ANIMATIONS, CELL_H, CELL_W, loadPet } from "./pet.js";
 import { DEFAULT_STT_COMMON, LISTEN_MODES, type ListenMode } from "./stt/config.js";
@@ -34,6 +36,7 @@ let closing = false;
 let stt: SttProvider;
 let wakeDetector: ReturnType<typeof createWakeDetector>;
 let speech: AbortController | null = null;
+let openingGreeting: OpeningGreetingSession;
 let conversationVersion = 0;
 let actionLog: ActionLog;
 
@@ -71,7 +74,12 @@ function createWindow() {
   // 透明区域默认点击穿透，渲染进程在鼠标移到塔菲/气泡上时再关掉
   win.setIgnoreMouseEvents(true, { forward: true });
   win.on("show", refreshTrayMenu);
-  win.on("hide", refreshTrayMenu);
+  win.on("hide", () => {
+    refreshTrayMenu();
+    openingGreeting?.cancel();
+    send("greeting:cancelled");
+  });
+  win.webContents.on("did-start-loading", () => openingGreeting?.cancel());
   win.loadFile(path.join(ROOT, "renderer", "index.html"));
 }
 
@@ -90,7 +98,10 @@ function refreshTrayMenu() {
 function toggleWindow() {
   if (!win) return;
   if (win.isVisible()) win.hide();
-  else win.show();
+  else {
+    win.show();
+    send("greeting:requested");
+  }
 }
 
 function placeholderTrayIcon(): NativeImage {
@@ -444,7 +455,7 @@ function reloadVoice() {
 }
 
 /** report 为 true 时把错误显示在气泡里（试听时用） */
-async function speak(text: string, report = false) {
+async function speak(text: string, report = false, greetingToken?: string) {
   stopSpeech();
   const t = speakable(text);
   if (!t) return;
@@ -454,25 +465,32 @@ async function speak(text: string, report = false) {
   }
   const current = new AbortController();
   speech = current;
-  send("tts:status", "正在生成语音…");
+  send("tts:status", "正在生成语音…", greetingToken);
   try {
     const r = await tts.synthesize(t, current.signal);
     if (speech !== current) return;
-    send("tts:status", null);
-    if (r) send("tts:play", { b64: r.audio.toString("base64"), mime: r.mime });
-    else if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none，或插件返回了 null）");
+    send("tts:status", null, greetingToken);
+    if (r) send("tts:play", { b64: r.audio.toString("base64"), mime: r.mime, greetingToken });
+    else {
+      if (greetingToken) {
+        openingGreeting.cancel(greetingToken);
+        send("greeting:cancelled");
+      }
+      if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none，或插件返回了 null）");
+    }
   } catch (e) {
     if (speech !== current || current.signal.aborted) return;
     console.warn("[tts]", e);
-    send("tts:status", null);
+    send("tts:status", null, greetingToken);
     if (report) send("bubble:note", `语音出错：${errMsg(e)}`);
-    else send("tts:status", `语音暂不可用：${errMsg(e)}`);
+    else send("tts:status", `语音暂不可用：${errMsg(e)}`, greetingToken);
   } finally {
     if (speech === current) speech = null;
   }
 }
 
 function stopSpeech() {
+  openingGreeting?.invalidate();
   speech?.abort();
   speech = null;
   send("tts:stop");
@@ -480,6 +498,18 @@ function stopSpeech() {
 }
 
 function registerIpc() {
+  // Only the pet window can offer/accept a greeting; acknowledgement follows its idle check.
+  ipcMain.handle("greeting:get", (e) => {
+    if (e.sender !== win?.webContents || closing) return null;
+    const offer = openingGreeting.offer();
+    return offer ? { ...offer, voiceEnabled: cfg.tts.provider !== "none" } : null;
+  });
+  ipcMain.on("greeting:accept", (e, token: unknown) => {
+    if (e.sender === win?.webContents) openingGreeting.accept(token);
+  });
+  ipcMain.on("greeting:cancel", (e, token: unknown) => {
+    if (e.sender === win?.webContents && typeof token === "string") openingGreeting.cancel(token);
+  });
   ipcMain.handle("pet:get", () => {
     const pet = loadPet(cfg.petDir);
     return {
@@ -645,6 +675,7 @@ app.on("second-instance", () => {
   win?.show();
   send("open-input");
   if (localTts && !closing) prepareTtsService();
+  send("greeting:requested");
 });
 
 app.whenReady().then(() => {
@@ -662,6 +693,13 @@ app.whenReady().then(() => {
     if (memoryWin && !memoryWin.isDestroyed()) memoryWin.webContents.send("memory:changed");
   });
   agent = new TaffyAgent(cfg, persona, memory);
+  const greetings = new GreetingStore(path.join(app.getPath("userData"), "greeting.json"));
+  openingGreeting = new OpeningGreetingSession({
+    next: () => greetings.next(),
+    canOffer: () => !closing && !!win && !win.isDestroyed() && win.isVisible() && !agent.busy && !speech,
+    speak: (text, token) => { void speak(text, false, token); },
+    stopSpeech: () => stopSpeech(),
+  });
   setupTts();
   setupStt();
 
@@ -678,8 +716,10 @@ app.whenReady().then(() => {
   createTray();
 
   globalShortcut.register("Alt+T", () => {
+    const wasHidden = win && !win.isVisible();
     win?.show();
     send("open-input");
+    if (wasHidden) send("greeting:requested");
   });
   win?.webContents.once("did-finish-load", () => {
     registerVoiceHotkey();
