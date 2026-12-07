@@ -155,6 +155,30 @@ test("greeting playback pauses idle hands-free listening without disabling it", 
   }
 });
 
+test("a rejected start frees the microphone and permits a later greeting", async () => {
+  const app = await opened({ acceptOpeningGreeting: async () => false,
+    getPet: async () => info({ enabled: true, listenMode: "wake" }) });
+  assert.equal(app.run("openingToken"), null);
+  assert.equal(app.run("handsFreePaused()"), false);
+  app.api("onOpeningGreetingRequested");
+  await settle();
+  assert.equal(app.calls.greetingRequests, 2);
+});
+
+test("name-only wake works while the TTS model warms up and cancels its opening", async () => {
+  const app = await opened({ getPet: async () => info({ enabled: true, listenMode: "wake" }) });
+  app.api("onAudioStatus", "正在等塔菲语音就绪…", "greeting-1");
+  assert.equal(app.run("handsFreePaused()"), false);
+  assert.equal(app.element("stop").hidden, false);
+  app.run('handleHeard("", Date.now(), "塔菲")');
+  assert.deepEqual(app.calls.greetingCancelled, ["greeting-1"]);
+  assert.equal(app.calls.showPet, 1);
+  assert.equal(app.calls.wakeAcknowledgements, 1);
+  assert.match(app.element("bubble-text").textContent, /本小姐在/);
+  app.api("onAudio", audio("greeting-1"));
+  assert.equal(app.calls.audio.length, 0);
+});
+
 test("startup decides its greeting before opening the background microphone", async () => {
   const decoded = deferred(), pending = deferred();
   const app = createRenderer({ getPet: async () => info({ enabled: true, listenMode: "wake" }),

@@ -100,7 +100,10 @@ export function createRenderer(options = {}) {
       calls.greetingRequests++;
       return options.getOpeningGreeting?.(calls.greetingRequests) ?? Promise.resolve(null);
     },
-    acceptOpeningGreeting: (token) => calls.greetingAccepted.push(token),
+    acceptOpeningGreeting: (token) => {
+      calls.greetingAccepted.push(token);
+      return options.acceptOpeningGreeting?.(token) ?? Promise.resolve(true);
+    },
     cancelOpeningGreeting: (token) => calls.greetingCancelled.push(token),
     setIgnoreMouse() {},
     stopSpeech: () => { calls.speechStops++; },
@@ -109,6 +112,10 @@ export function createRenderer(options = {}) {
     newConversation() {},
     showMenu: () => { calls.menu++; },
     showPet: () => { calls.showPet++; },
+    acknowledgeWake: () => {
+      calls.wakeAcknowledgements = (calls.wakeAcknowledgements ?? 0) + 1;
+      return Promise.resolve(true);
+    },
     setTrayIcon: (images) => calls.tray.push(images),
     transcribe: (buffer, rate, request) => {
       calls.transcribe.push({ samples: new Float32Array(buffer), rate, request });

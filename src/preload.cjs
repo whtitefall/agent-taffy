@@ -10,7 +10,7 @@ const on = (channel) => (cb) => {
 contextBridge.exposeInMainWorld("taffy", {
   getPet: () => ipcRenderer.invoke("pet:get"),
   getOpeningGreeting: () => ipcRenderer.invoke("greeting:get"),
-  acceptOpeningGreeting: (token) => ipcRenderer.send("greeting:accept", token),
+  acceptOpeningGreeting: (token) => ipcRenderer.invoke("greeting:accept", token),
   cancelOpeningGreeting: (token) => ipcRenderer.send("greeting:cancel", token),
   onOpeningGreetingRequested: on("greeting:requested"),
   onOpeningGreetingCancelled: on("greeting:cancelled"),
@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld("taffy", {
   newConversation: () => ipcRenderer.send("agent:new"),
   showMenu: () => ipcRenderer.send("pet:menu"),
   showPet: () => ipcRenderer.send("pet:show"),
+  acknowledgeWake: () => ipcRenderer.invoke("voice:wake-ack"),
   setTrayIcon: (images) => ipcRenderer.send("tray:icon", images),
   onState: on("agent:state"),
   onDelta: on("agent:delta"),

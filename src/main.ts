@@ -16,6 +16,7 @@ import { createWakeDetector } from "./stt/wake.js";
 import { transcribeWithWake } from "./stt/wake-input.js";
 import { createTts, speakable, type TtsProvider } from "./tts/index.js";
 import { LocalTaffyServiceManager } from "./tts/local-service.js";
+import { waitFor } from "./tts/ready.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, "..");
@@ -31,8 +32,12 @@ let cfg: AppConfig;
 let agent: TaffyAgent;
 let tts: TtsProvider;
 let localTts: LocalTaffyServiceManager;
+let preparingLocalTts: Promise<void> | null = null;
 let voiceSetupVersion = 0;
 let closing = false;
+let initialShowPending = false;
+let petPageLoaded = false;
+let pendingInputOpen = false;
 let stt: SttProvider;
 let wakeDetector: ReturnType<typeof createWakeDetector>;
 let speech: AbortController | null = null;
@@ -46,13 +51,55 @@ function send(channel: string, ...args: unknown[]) {
   }
 }
 
+function petHomePosition() {
+  const { x, y, width, height } = screen.getPrimaryDisplay().workArea;
+  return {
+    x: x + Math.max(0, width - WIN_W - 24),
+    y: y + Math.max(0, height - WIN_H),
+  };
+}
+
+function revealPet(pet: BrowserWindow, focus = false) {
+  initialShowPending = false;
+  // Only the bottom center contains the pet. Recover it if a display was unplugged
+  // or the pet was dragged away, while preserving its position on other displays.
+  const bounds = pet.getBounds();
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height - 20;
+  if (!screen.getAllDisplays().some(({ workArea: a }) =>
+    x >= a.x && x < a.x + a.width && y >= a.y && y < a.y + a.height
+  )) {
+    const home = petHomePosition();
+    pet.setPosition(home.x, home.y);
+  }
+  if (pet.isMinimized()) pet.restore();
+  if (focus) pet.show();
+  else if (!pet.isVisible()) pet.showInactive();
+}
+
+function showInitialPet(pet: BrowserWindow) {
+  if (initialShowPending && !closing && !pet.isDestroyed()) revealPet(pet);
+}
+
+function openPetInput(announce = false) {
+  if (closing) return;
+  const pet = win;
+  if (!pet || pet.isDestroyed() || !petPageLoaded) {
+    pendingInputOpen = true;
+    return;
+  }
+  const wasHidden = !pet.isVisible();
+  revealPet(pet, true);
+  send("open-input");
+  if (announce || wasHidden) send("greeting:requested");
+}
+
 function createWindow() {
-  const { workArea } = screen.getPrimaryDisplay();
-  win = new BrowserWindow({
+  const pet = win = new BrowserWindow({
     width: WIN_W,
     height: WIN_H,
-    x: workArea.x + workArea.width - WIN_W - 24,
-    y: workArea.y + workArea.height - WIN_H,
+    ...petHomePosition(),
+    show: false,
     transparent: true,
     frame: false,
     resizable: false,
@@ -69,18 +116,38 @@ function createWindow() {
       autoplayPolicy: "no-user-gesture-required",
     },
   });
-  win.setAlwaysOnTop(true, "floating");
-  win.setVisibleOnAllWorkspaces(true);
+  initialShowPending = true;
+  pet.setAlwaysOnTop(true, "floating");
+  pet.setVisibleOnAllWorkspaces(true);
   // 透明区域默认点击穿透，渲染进程在鼠标移到塔菲/气泡上时再关掉
-  win.setIgnoreMouseEvents(true, { forward: true });
-  win.on("show", refreshTrayMenu);
-  win.on("hide", () => {
+  pet.setIgnoreMouseEvents(true, { forward: true });
+  pet.on("show", refreshTrayMenu);
+  pet.on("hide", () => {
+    initialShowPending = false;
     refreshTrayMenu();
     openingGreeting?.cancel();
     send("greeting:cancelled");
   });
-  win.webContents.on("did-start-loading", () => openingGreeting?.cancel());
-  win.loadFile(path.join(ROOT, "renderer", "index.html"));
+  pet.webContents.on("did-start-loading", () => {
+    petPageLoaded = false;
+    openingGreeting?.cancel();
+  });
+  pet.webContents.on("did-finish-load", () => {
+    petPageLoaded = true;
+    showInitialPet(pet);
+    if (pendingInputOpen) {
+      pendingInputOpen = false;
+      openPetInput(true);
+    }
+  });
+  pet.webContents.once("did-finish-load", () => {
+    registerVoiceHotkey();
+    prepareWake();
+    prepareTtsService();
+  });
+  void pet.loadFile(path.join(ROOT, "renderer", "index.html")).catch((error) => {
+    if (!closing && !pet.isDestroyed()) console.error("[pet] 桌宠界面加载失败：", error);
+  });
 }
 
 /** 托盘图标先用粉色圆点占位；nativeImage 读不了 webp 图集，等渲染进程把塔菲的头像画成 PNG 发过来再换上 */
@@ -96,12 +163,19 @@ function refreshTrayMenu() {
 }
 
 function toggleWindow() {
-  if (!win) return;
-  if (win.isVisible()) win.hide();
-  else {
-    win.show();
-    send("greeting:requested");
+  setPetVisible(!win?.isVisible());
+}
+
+function setPetVisible(visible: boolean) {
+  if (!win || win.isDestroyed() || closing) return;
+  if (!visible) {
+    initialShowPending = false;
+    pendingInputOpen = false;
+    win.hide();
+    return;
   }
+  revealPet(win, true);
+  send("greeting:requested");
 }
 
 function placeholderTrayIcon(): NativeImage {
@@ -153,14 +227,12 @@ function trayIconFromPngs(images: unknown): NativeImage | null {
 }
 
 function buildTrayMenu() {
+  const visible = !!win?.isVisible();
   return Menu.buildFromTemplate([
-    { label: win?.isVisible() ? "隐藏塔菲" : "显示塔菲", click: () => toggleWindow() },
+    { label: visible ? "隐藏塔菲" : "显示塔菲", click: () => setPetVisible(!visible) },
     {
       label: "和塔菲说话 (Alt+T)",
-      click: () => {
-        win?.show();
-        send("open-input");
-      },
+      click: () => openPetInput(),
     },
     { label: `语音输入 (${voiceHotkey()})`, click: () => send("voice:toggle"), enabled: cfg.stt.provider !== "none" },
     {
@@ -326,6 +398,7 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 let fallbackNoted = false;
 function setupTts() {
   voiceSetupVersion++;
+  preparingLocalTts = null;
   fallbackNoted = false;
   stopSpeech();
   tts?.dispose?.();
@@ -341,6 +414,7 @@ function setupTts() {
 
 /** 窗口先出现，后台加载模型；马上说话时由 provider 等待同一份启动任务。 */
 function prepareTtsService() {
+  if (preparingLocalTts) return;
   const version = voiceSetupVersion;
   const selected = cfg.tts;
   try {
@@ -350,13 +424,16 @@ function prepareTtsService() {
     return;
   }
   send("bubble:note", "正在准备塔菲语音，模型加载需要一点时间…");
-  void localTts.ensure(selected).then(() => {
+  const pending = preparingLocalTts = localTts.ensure(selected);
+  void pending.then(() => {
     if (!closing && voiceSetupVersion === version) {
       if (!speech) send("tts:status", null);
       send("bubble:note", "塔菲语音已就绪。");
     }
   }).catch((error) => {
     if (!closing && voiceSetupVersion === version) send("bubble:note", `塔菲语音启动失败：${errMsg(error)}`);
+  }).finally(() => {
+    if (preparingLocalTts === pending) preparingLocalTts = null;
   });
 }
 
@@ -455,20 +532,26 @@ function reloadVoice() {
 }
 
 /** report 为 true 时把错误显示在气泡里（试听时用） */
-async function speak(text: string, report = false, greetingToken?: string) {
+async function speak(text: string, report = false, greetingToken?: string): Promise<boolean> {
   stopSpeech();
   const t = speakable(text);
-  if (!t) return;
+  if (!t) return false;
   if (cfg.tts.provider === "none") {
     if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none）");
-    return;
+    return false;
   }
   const current = new AbortController();
   speech = current;
-  send("tts:status", "正在生成语音…", greetingToken);
   try {
+    const selected = cfg.tts;
+    if (greetingToken && selected.provider === "http" && selected.fallback === false && localTts.plan(selected)) {
+      send("tts:status", "正在等塔菲语音就绪…", greetingToken);
+      await waitFor(localTts.ensure(selected), current.signal);
+      if (speech !== current) return false;
+    }
+    send("tts:status", "正在生成语音…", greetingToken);
     const r = await tts.synthesize(t, current.signal);
-    if (speech !== current) return;
+    if (speech !== current) return false;
     send("tts:status", null, greetingToken);
     if (r) send("tts:play", { b64: r.audio.toString("base64"), mime: r.mime, greetingToken });
     else {
@@ -478,12 +561,14 @@ async function speak(text: string, report = false, greetingToken?: string) {
       }
       if (report) send("bubble:note", "当前语音设置不朗读（provider 为 none，或插件返回了 null）");
     }
+    return !!r;
   } catch (e) {
-    if (speech !== current || current.signal.aborted) return;
+    if (speech !== current || current.signal.aborted) return false;
     console.warn("[tts]", e);
     send("tts:status", null, greetingToken);
     if (report) send("bubble:note", `语音出错：${errMsg(e)}`);
     else send("tts:status", `语音暂不可用：${errMsg(e)}`, greetingToken);
+    return false;
   } finally {
     if (speech === current) speech = null;
   }
@@ -504,13 +589,13 @@ function registerIpc() {
     const offer = openingGreeting.offer();
     return offer ? { ...offer, voiceEnabled: cfg.tts.provider !== "none" } : null;
   });
-  ipcMain.on("greeting:accept", (e, token: unknown) => {
-    if (e.sender === win?.webContents) openingGreeting.accept(token);
-  });
+  ipcMain.handle("greeting:accept", (e, token: unknown) =>
+    !closing && e.sender === win?.webContents && openingGreeting.accept(token));
   ipcMain.on("greeting:cancel", (e, token: unknown) => {
     if (e.sender === win?.webContents && typeof token === "string") openingGreeting.cancel(token);
   });
-  ipcMain.handle("pet:get", () => {
+  ipcMain.handle("pet:get", (e) => {
+    if (win && e.sender === win.webContents) showInitialPet(win);
     const pet = loadPet(cfg.petDir);
     return {
       pet: pet ? { name: pet.manifest.displayName, sheet: pet.spritesheetDataUrl } : null,
@@ -563,8 +648,15 @@ function registerIpc() {
 
   // 免按键说话时喊了她：藏起来的话先出来（不抢键盘焦点）
   ipcMain.on("pet:show", (e) => {
-    if (!win || e.sender !== win.webContents || win.isVisible()) return;
-    win.showInactive();
+    if (!win || e.sender !== win.webContents || closing) return;
+    revealPet(win);
+  });
+
+  ipcMain.handle("voice:wake-ack", (e) => {
+    if (closing || !win || e.sender !== win.webContents || !win.isVisible() ||
+        agent.busy || speech || preparingLocalTts || cfg.stt.provider === "none" ||
+        listenMode() === "push" || cfg.tts.provider === "none") return false;
+    return speak("本小姐在！");
   });
 
   // 右键点塔菲：弹出和托盘一样的菜单
@@ -672,10 +764,8 @@ app.setPath("userData", path.join(app.getPath("appData"), "agent-taffy"));
 const gotSingleInstanceLock = !app.isPackaged || app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) app.exit(0);
 app.on("second-instance", () => {
-  win?.show();
-  send("open-input");
+  openPetInput(true);
   if (localTts && !closing) prepareTtsService();
-  send("greeting:requested");
 });
 
 app.whenReady().then(() => {
@@ -715,17 +805,7 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
 
-  globalShortcut.register("Alt+T", () => {
-    const wasHidden = win && !win.isVisible();
-    win?.show();
-    send("open-input");
-    if (wasHidden) send("greeting:requested");
-  });
-  win?.webContents.once("did-finish-load", () => {
-    registerVoiceHotkey();
-    prepareWake();
-    prepareTtsService();
-  });
+  globalShortcut.register("Alt+T", () => openPetInput());
 
   // 之前下载过识别模型的话，后台提前加载，第一次说话更快
   setTimeout(() => stt.warmup?.().catch((e) => console.warn("[stt] 预加载失败", e)), 5000);

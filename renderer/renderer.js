@@ -31,6 +31,7 @@ let openingVersion = 0;
 let openingRequest = null;
 let openingToken = null;
 let openingStatusToken = null;
+const OPENING_WARMUP = "正在等塔菲语音就绪…";
 
 function openingIdle() {
   return !busy && !voiceInputActive() && !listener?.segment && !listener?.transcribing &&
@@ -65,6 +66,7 @@ async function requestOpeningGreeting() {
   const voice = voiceVersion;
   const pending = Promise.resolve().then(() => api.getOpeningGreeting());
   openingRequest = pending;
+  let token = null;
   try {
     const offer = await pending;
     if (!offer) return;
@@ -72,6 +74,7 @@ async function requestOpeningGreeting() {
       api.cancelOpeningGreeting(offer.token);
       return;
     }
+    token = offer.token;
     setBubbleText(offer.text);
     setState("waving", { thenState: "idle" });
     readUntil = Date.now() + readingTime(offer.text);
@@ -82,8 +85,9 @@ async function requestOpeningGreeting() {
       generatingSpeech = true;
       updateStopButton();
     }
-    api.acceptOpeningGreeting(offer.token);
+    if (!await api.acceptOpeningGreeting(token) && openingToken === token) cancelOpeningGreeting(false);
   } catch (error) {
+    if (token !== null && openingToken === token) cancelOpeningGreeting();
     console.warn("[greeting] 启动问候读取失败", error);
   } finally {
     if (openingRequest === pending) openingRequest = null;
@@ -93,7 +97,7 @@ api.onOpeningGreetingRequested(() => void requestOpeningGreeting());
 api.onOpeningGreetingCancelled(() => cancelOpeningGreeting(false));
 
 function updateStopButton() {
-  stopBtn.classList.toggle("hidden", !busy && !generatingSpeech && !playingSpeech && !voiceInputActive());
+  stopBtn.classList.toggle("hidden", !busy && !generatingSpeech && !playingSpeech && openingToken === null && !voiceInputActive());
 }
 
 function setState(next, { thenState } = {}) {
@@ -237,7 +241,7 @@ function hideBubble() {
 function bubbleInUse() {
   const typing = !inputRow.classList.contains("hidden") &&
     (input.value.trim() !== "" || Date.now() - inputOpenedAt < INPUT_GRACE_MS);
-  return busy || voiceInputActive() || generatingSpeech || playingSpeech || typing || bubble.matches(":hover");
+  return busy || voiceInputActive() || generatingSpeech || playingSpeech || openingToken !== null || typing || bubble.matches(":hover");
 }
 function autoHide(ms = 8000) {
   clearTimeout(hideTimer);
@@ -414,6 +418,8 @@ api.onAudioStatus((message, greetingToken) => {
   if (greeting) {
     if (greetingToken !== openingToken) return;
     if (voiceInputActive() || quiet) return cancelOpeningGreeting();
+    // A real utterance may have started while the local model was warming up.
+    if (message === "正在生成语音…" && (listener?.segment || listener?.transcribing)) return cancelOpeningGreeting();
     openingStatusToken = greetingToken;
   } else if (message) {
     cancelOpeningGreeting();
@@ -428,7 +434,7 @@ api.onAudioStatus((message, greetingToken) => {
     message = null;
   }
   generatingSpeech = message === "正在生成语音…";
-  if (greeting && message && !generatingSpeech) releaseOpeningGreeting(greetingToken);
+  if (greeting && message && message !== OPENING_WARMUP && !generatingSpeech) releaseOpeningGreeting(greetingToken);
   updateStopButton();
   voiceLine.textContent = message || "";
   voiceLine.classList.toggle("hidden", !message);
@@ -982,10 +988,12 @@ function wakeOnly() {
   chime();
   quiet = false;
   followUpUntil = Date.now() + Math.max(5, voiceCfg.followUpSeconds) * 1000;
+  handsFreeTurn = true; // Keep the follow-up window open after the acknowledgement finishes.
   setHeard("");
   setBubbleText("本小姐在！主人请说～");
   setState("waving", { thenState: "idle" });
   autoHide(Math.max(5, voiceCfg.followUpSeconds) * 1000);
+  void api.acknowledgeWake().catch((error) => console.warn("[wake] 无法播放唤醒回应", error));
 }
 
 // “嗯”“啊”这类语气词不算一句话
@@ -1162,7 +1170,7 @@ function scaledSquare(source, crop, size) {
   const untouched = initialOpening === openingVersion && initialVoice === voiceVersion;
   anims = info.animations;
   // Decide the opening before the always-on mic can begin a background segment.
-  // Once accepted, generatingSpeech pauses hands-free through model loading.
+  // The greeting pauses capture during synthesis and playback, not model startup.
   applyVoiceConfig(info.voice, { deferHandsFree: true });
   const initializedOpening = openingVersion;
   const initializedVoice = voiceVersion;

@@ -1,7 +1,7 @@
 import type { TtsProvider } from "./index.js";
 
 /** Abort this caller's wait without canceling the shared service startup. */
-function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+export function waitFor<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const cleanup = () => signal.removeEventListener("abort", onAbort);
     const onAbort = () => { cleanup(); reject(signal.reason); };
