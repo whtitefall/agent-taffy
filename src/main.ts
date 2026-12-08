@@ -575,10 +575,10 @@ async function speak(text: string, report = false, greetingToken?: string): Prom
 }
 
 function stopSpeech() {
-  openingGreeting?.invalidate();
+  const openingToken = openingGreeting?.invalidate();
   speech?.abort();
   speech = null;
-  send("tts:stop");
+  send("tts:stop", openingToken ?? undefined);
   send("tts:status", null);
 }
 

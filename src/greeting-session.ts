@@ -48,8 +48,10 @@ export class OpeningGreetingSession {
   }
 
   /** Generic speech cancellation must not recursively stop a newer normal reply. */
-  invalidate(): void {
+  invalidate(): string | null {
+    const token = this.active;
     this.pending = null;
     this.active = null;
+    return token;
   }
 }

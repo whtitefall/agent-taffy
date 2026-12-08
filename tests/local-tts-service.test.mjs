@@ -114,6 +114,20 @@ test("a loading matching service is awaited without another launch", async () =>
   assert.ok(probes >= 3);
 });
 
+test("a successfully exited launcher does not wait for pipes inherited by Python", async () => {
+  const { manager, calls, state } = harness();
+  state.onSpawn = (child) => {
+    state.health = health();
+    child.emit("exit", 0);
+    // Python keeps both pipes open, so the launcher never emits "close".
+  };
+  await manager.ensure(original);
+  const [{ child }] = calls.spawns;
+  assert.equal(child.kills, 0);
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+  assert.equal(calls.probes.length, 2, "check ready health after the launcher exits");
+});
+
 test("conflicting in-flight model profiles cannot race on the same port", async () => {
   let finish;
   const gate = new Promise((resolve) => { finish = resolve; });
@@ -181,6 +195,16 @@ test("launcher stderr and spawn errors are reported and a failed start may be re
   state.onSpawn = null;
   await manager.ensure(original);
   assert.equal(calls.spawns.length, 3);
+});
+
+test("launcher failures report stderr even if the background pipes stay open", async () => {
+  const { manager, state, calls } = harness();
+  state.onSpawn = (child) => {
+    child.emit("exit", 7);
+    child.stderr.write("model environment is missing");
+  };
+  await assert.rejects(manager.ensure(original), /退出码 7.*model environment is missing/);
+  assert.equal(calls.spawns[0].child.kills, 0);
 });
 
 test("a stuck launcher is bounded and only its owned monitoring process is killed", async () => {

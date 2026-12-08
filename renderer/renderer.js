@@ -412,7 +412,13 @@ function stopAudio() {
   playingSpeech = false;
   updateStopButton();
 }
-api.onAudioStop(stopAudio);
+api.onAudioStop((greetingToken) => {
+  if (greetingToken) {
+    if (greetingToken === openingToken) cancelOpeningGreeting(false);
+    return;
+  }
+  stopAudio();
+});
 api.onAudioStatus((message, greetingToken) => {
   const greeting = greetingToken !== undefined && greetingToken !== null;
   if (greeting) {

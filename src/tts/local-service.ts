@@ -181,16 +181,26 @@ export class LocalTaffyServiceManager {
       let child: ChildProcess;
       let output = "";
       let finished = false;
+      let exited = false;
+      let diagnosticTimer: ReturnType<typeof setTimeout> | undefined;
       const append = (chunk: unknown) => { output = (output + String(chunk)).slice(-6000); };
       const finish = (error?: Error, terminate = false) => {
         if (finished) return;
         finished = true;
         clearTimeout(timer);
+        clearTimeout(diagnosticTimer);
         this.stopped.signal.removeEventListener("abort", abort);
         child?.stdout?.off("data", append);
         child?.stderr?.off("data", append);
-        if (terminate) child?.kill(); // The launcher is owned; background Python is deliberately left running.
+        // Stop only the owned launcher. Its background Python may hold the write handles open.
+        if (terminate && !exited) child?.kill();
+        child?.stdout?.destroy();
+        child?.stderr?.destroy();
         if (error) reject(error); else resolve();
+      };
+      const reportExit = (code: number | null) => {
+        const detail = output.trim();
+        finish(code === 0 ? undefined : new Error(`语音服务启动失败（退出码 ${String(code)}）${detail ? `：${detail}` : ""}`));
       };
       const abort = () => finish(new Error("语音服务启动等待已取消"), true);
       const timer = setTimeout(() => finish(new Error(`启动语音服务超时，请查看 ${path.join(plan.dataDir, "server.stderr.log")}`), true), Math.max(1, deadline - Date.now()));
@@ -203,7 +213,16 @@ export class LocalTaffyServiceManager {
         child.stdout?.on("data", append);
         child.stderr?.on("data", append);
         child.on("error", (error) => finish(new Error(`无法启动语音服务：${error.message}`)));
-        child.on("close", (code) => finish(code === 0 ? undefined : new Error(`语音服务启动失败（退出码 ${String(code)}）${output.trim() ? `：${output.trim()}` : ""}`)));
+        child.once("exit", (code) => {
+          if (finished) return;
+          exited = true;
+          // Recheck /health as soon as PowerShell exits successfully; "close" can
+          // wait on inherited pipes for as long as background Python is running.
+          if (code === 0) finish();
+          // Let buffered stderr reach us on failure, but never depend on "close".
+          else diagnosticTimer = setTimeout(() => reportExit(code), 100);
+        });
+        child.once("close", reportExit);
       } catch (error) { finish(new Error(`无法启动语音服务：${errorMessage(error)}`)); }
     });
   }

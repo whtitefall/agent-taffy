@@ -165,6 +165,20 @@ test("a rejected start frees the microphone and permits a later greeting", async
   assert.equal(app.calls.greetingRequests, 2);
 });
 
+test("main-process cancellation clears the matching loading status without dropping a newer greeting", async () => {
+  const app = await opened();
+  app.api("onAudioStatus", "正在等塔菲语音就绪…", "greeting-1");
+  app.api("onAudioStop", "greeting-1");
+  assert.equal(app.run("openingToken"), null);
+  assert.equal(app.element("voice-line").hidden, true);
+  app.api("onOpeningGreetingRequested");
+  await settle();
+  app.api("onAudioStop", "greeting-1");
+  assert.equal(app.run("openingToken"), "greeting-2");
+  play(app, "greeting-2");
+  assert.equal(app.calls.audio.length, 1);
+});
+
 test("name-only wake works while the TTS model warms up and cancels its opening", async () => {
   const app = await opened({ getPet: async () => info({ enabled: true, listenMode: "wake" }) });
   app.api("onAudioStatus", "正在等塔菲语音就绪…", "greeting-1");
